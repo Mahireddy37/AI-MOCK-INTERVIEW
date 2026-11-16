@@ -1,0 +1,83 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* Rendered inside a shadow root: :host is the root element (there is no <body>). */
+  :host {
+    @apply text-slate-900 font-sans antialiased;
+    display: block;
+  }
+}
+
+@layer components {
+  .card {
+    @apply bg-white rounded-2xl border border-slate-200 shadow-sm;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply btn bg-brand-600 text-white hover:bg-brand-700;
+  }
+  .btn-secondary {
+    @apply btn bg-white text-slate-700 border border-slate-300 hover:bg-slate-50;
+  }
+  .btn-ghost {
+    @apply btn text-slate-600 hover:bg-slate-100;
+  }
+  .btn-sm {
+    @apply px-3 py-1.5 text-xs;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+  .stat-chip {
+    @apply flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-500;
+  }
+  .input {
+    @apply w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-brand-500;
+  }
+  .icon-badge {
+    @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-xl;
+  }
+  .section-eyebrow {
+    @apply flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400;
+  }
+}
+
+/* Decorative page backdrop: soft dot-grid + blurred gradient blobs. Purely visual, sits behind
+   content via negative z-index, and never intercepts clicks. */
+.page-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background-image: radial-gradient(circle, rgba(109, 90, 232, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: -8px -8px;
+}
+.page-backdrop::before,
+.page-backdrop::after {
+  content: "";
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(90px);
+  opacity: 0.35;
+}
+.page-backdrop::before {
+  top: -12rem;
+  right: -8rem;
+  width: 32rem;
+  height: 32rem;
+  background: radial-gradient(circle, #7c6ff0, transparent 70%);
+}
+.page-backdrop::after {
+  bottom: -14rem;
+  left: -10rem;
+  width: 28rem;
+  height: 28rem;
+  background: radial-gradient(circle, #f2751f, transparent 70%);
+  opacity: 0.18;
+}

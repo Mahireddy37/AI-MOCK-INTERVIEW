@@ -1,0 +1,146 @@
+# Self-hosted LiveKit server + Postgres for local prototyping — no cloud
+# accounts needed. LiveKit uses its own well-known dev credentials
+# (devkey/secret) from livekit.yaml. Do not expose this to the internet as
+# configured — dev-mode LiveKit credentials and the Postgres password below
+# are both intentionally weak/public, fine for localhost only.
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    command: --config /etc/livekit.yaml
+    ports:
+      - "7880:7880"          # HTTP + WebSocket signaling
+      - "7881:7881"          # RTC over TCP (ICE/TURN fallback)
+      - "7882:7882/udp"
+      - "50000-50019:50000-50019/udp"   # RTC media (ICE candidates)
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    restart: unless-stopped
+
+  # pgvector image (not plain postgres) to match PLAN.md §5/§10's production
+  # target (PostgreSQL + pgvector) even though this prototype phase doesn't
+  # use vector search yet — the question-bank retrieval work later will.
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: interview_app
+      POSTGRES_PASSWORD: localdev
+      POSTGRES_DB: interview_app
+    ports:
+      # Host port overridable via infra/.env (POSTGRES_HOST_PORT) — the
+      # container-side port is always 5432, only the host mapping changes.
+      # Default stays 5432 for a clean machine; a dev box that already has
+      # something else bound to 5432 sets POSTGRES_HOST_PORT locally instead
+      # of this file changing for everyone.
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U interview_app"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Judge0, self-hosted behind a queue — DPR §16.1/§25. Standard 4-service
+  # Judge0 topology (server/workers/db/redis), ISOLATED from the app's own
+  # postgres above — Judge0 gets its own db+redis, never shares the app's.
+  # `privileged: true` is required by Judge0's isolate-based sandboxing
+  # (cgroups) — a real operational property of Judge0 itself, not a corner
+  # cut here.
+  judge0-server:
+    image: judge0/judge0:1.13.0
+    volumes:
+      - ./judge0.conf:/judge0.conf:ro
+    ports:
+      - "2358:2358"
+    privileged: true
+    restart: unless-stopped
+    depends_on:
+      - judge0-db
+      - judge0-redis
+
+  judge0-workers:
+    image: judge0/judge0:1.13.0
+    command: ["./scripts/workers"]
+    volumes:
+      - ./judge0.conf:/judge0.conf:ro
+    privileged: true
+    restart: unless-stopped
+    depends_on:
+      - judge0-db
+      - judge0-redis
+
+  judge0-db:
+    image: postgres:16.2
+    env_file: judge0.conf
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust  # judge0.conf's own POSTGRES_* vars set the real credentials
+    volumes:
+      - judge0_pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  judge0-redis:
+    image: redis:7.2.4
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "localdev"]
+    restart: unless-stopped
+
+  # The APP's own Redis (DPR §7.3) — hot InterviewState for the live turn
+  # loop, deliberately separate from judge0-redis above (same isolation
+  # principle as the two separate Postgres instances: never share a cache
+  # between the app and the code-execution sandbox). No persistence
+  # (--save "") on purpose — DPR's own framing is "disposable hot state,
+  # losing it costs one turn, not the interview," with Postgres as the
+  # actual durable record; an AOF/RDB file would misrepresent that.
+  redis:
+    image: redis:7.2.4
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "localdev"]
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    restart: unless-stopped
+
+  # Object storage (DPR §10/§22.1) — S3-compatible, matches DPR's own stated
+  # choice, so shared/object_storage.py's boto3-style client needs zero code
+  # changes to point at a real AWS S3 bucket later (only endpoint/credentials
+  # change).
+  #
+  # SeaweedFS, not MinIO — end-to-end buildout phase (2026-09-25). Both
+  # `minio/minio` on Docker Hub AND `quay.io/minio/minio` now refuse
+  # anonymous pulls (401/access-denied on every tag tried, including pinned
+  # release tags, confirmed live against this machine's Docker daemon), and
+  # MinIO's own direct-binary distribution (dl.min.io) returns 410 Gone —
+  # MinIO's free-tier Docker/binary distribution appears to have been
+  # discontinued entirely as of this phase, not a transient outage. SeaweedFS
+  # (chrislusf/seaweedfs, Apache-2.0) pulls freely and was verified live
+  # against object_storage.py's EXACT client calls this phase — head_bucket/
+  # create_bucket/put_object/get_object/delete_object/generate_presigned_url
+  # all confirmed working against its S3 gateway, not just assumed
+  # API-compatible. Service key kept as `minio` -> renamed `objectstore`
+  # would ripple through .env files/comments for no functional benefit; the
+  # env var NAMES (MINIO_ENDPOINT_URL etc.) are this app's own config
+  # surface, not tied to which server actually implements S3 underneath.
+  objectstore:
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-dir=/data", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
+    volumes:
+      - objectstoredata:/data
+      - ./seaweedfs_s3.json:/etc/seaweedfs/s3.json:ro
+    ports:
+      - "${MINIO_HOST_PORT:-9000}:9000"
+      # SeaweedFS's own admin UI (master:9333/filer:8888) — a debugging
+      # convenience only, same role the old MinIO console had on 9001;
+      # nothing in the app talks to it.
+      - "${MINIO_CONSOLE_HOST_PORT:-9001}:8888"
+    restart: unless-stopped
+    healthcheck:
+      # 127.0.0.1, not localhost — confirmed live that `localhost` resolves
+      # to ::1 inside this image and gets connection-refused (IPv4-only
+      # listener), while 127.0.0.1 works.
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:9000/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+  judge0_pgdata:
+  objectstoredata:

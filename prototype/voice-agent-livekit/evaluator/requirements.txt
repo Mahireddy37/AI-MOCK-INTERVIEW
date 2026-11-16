@@ -1,0 +1,6 @@
+httpx>=0.27
+asyncpg>=0.29
+python-dotenv>=1.0
+
+# Needed only for LLM_PROVIDER=bedrock (see ../shared/llm_client.py).
+aiobotocore>=2.15

@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>HireReady AI</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css?v=19" />
+</head>
+<body>
+<div id="toast"></div>
+<div class="app-shell">
+  <div class="topbar">
+    <div class="brand">
+      <span class="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><path d="M2 13h20"/></svg></span>
+      <div>HireReady AI<small>Mock interviews &amp; resume builder</small></div>
+    </div>
+    <div class="topbar-right">
+      <span class="chip" id="ollama-chip"><span class="status-dot" id="ollama-dot"></span><span id="ollama-label">connecting…</span></span>
+      <span class="chip hidden" id="user-chip"><span id="user-name"></span></span>
+      <button class="link-btn hidden" id="signout-btn">Sign out</button>
+    </div>
+  </div>
+
+  <!-- ===== SSO CONNECTING ===== -->
+  <section class="view active" id="view-sso">
+    <div class="card center-narrow" style="text-align:center;padding:48px 24px;">
+      <div style="font-size:28px;margin-bottom:12px;">🎓</div>
+      <h2 class="title" style="font-size:18px;margin-bottom:6px;">Connecting LMS Account</h2>
+      <p class="subtitle" style="margin-bottom:0;">Loading your mock interview workspace…</p>
+    </div>
+  </section>
+
+  <!-- ===== AUTH ===== -->
+  <section class="view" id="view-auth">
+    <div class="card center-narrow">
+      <h1 class="title" id="auth-title">Create your account</h1>
+      <p class="subtitle" id="auth-sub">Sign up to start practising. Your interviews are saved privately to your account.</p>
+      <label class="field" id="lbl-fullname" for="auth-fullname">Full name</label>
+      <input type="text" id="auth-fullname" placeholder="Aarav Sharma" autocomplete="name" />
+      <label class="field" for="auth-username">Username</label>
+      <input type="text" id="auth-username" placeholder="aarav" autocomplete="username" />
+      <label class="field" for="auth-password">Password</label>
+      <input type="password" id="auth-password" placeholder="••••••••" autocomplete="current-password" />
+      <div class="spacer"></div>
+      <button class="btn btn-primary btn-block btn-lg" id="auth-btn">Create account</button>
+      <div class="form-msg" id="auth-msg"></div>
+      <div class="demo-hint" id="auth-toggle-wrap">
+        Already have an account? <button class="link-btn" id="auth-toggle" style="color:var(--primary-600);font-weight:700;">Sign in</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== RESUME ===== -->
+  <section class="view" id="view-resume">
+    <div class="card center-narrow" style="max-width:580px;">
+      <div class="stepper" id="stepper-resume"></div>
+      <h1 class="title">Upload your resume</h1>
+      <p class="subtitle">We parse it, store it to your account, and the AI builds your full question set (easy→hard) for both interview modes. PDF or DOCX.</p>
+      <div class="dropzone" id="dropzone">
+        <div class="dz-icon"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></div>
+        <h3>Drop your resume here or click to browse</h3>
+        <p>PDF or DOCX · up to 10 MB</p>
+        <input type="file" id="resume-input" accept=".pdf,.docx" class="hidden" />
+      </div>
+      <div class="form-msg" id="resume-msg"></div>
+      <div class="resume-summary hidden" id="resume-summary"></div>
+      <div id="resume-actions" class="hidden">
+        <div class="spacer"></div>
+        <button class="btn btn-primary btn-block btn-lg" id="resume-continue">This looks right — continue</button>
+      </div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="resume-skip">Skip — continue without a resume (generic questions)</button>
+    </div>
+  </section>
+
+  <!-- ===== EXTRACTION REVIEW ===== -->
+  <section class="view" id="view-extraction">
+    <div class="card center-narrow" style="max-width:660px;">
+      <div class="stepper" id="stepper-extract"></div>
+      <h1 class="title">Here's what we extracted</h1>
+      <p class="subtitle">Review what our AI pulled from your resume — these details ground your interview and coding questions.</p>
+      <div id="extract-body"></div>
+      <div class="spacer"></div>
+      <div class="row-between">
+        <button class="link-btn" id="extract-reupload">↑ Upload a different resume</button>
+        <button class="btn btn-primary btn-lg" id="extract-continue">Continue to dashboard →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== HOME (after login) ===== -->
+  <section class="view" id="view-home">
+    <h1 class="title home-greet">Hi <span id="home-name">there</span> 👋</h1>
+    <p class="subtitle home-sub">What would you like to do today?</p>
+    <div class="home-split">
+      <div class="home-panel blue">
+        <h2>Mock Interview</h2>
+        <p>Practise a proctored, resume-driven AI interview</p>
+        <button class="home-btn" id="home-interview">Start Interview</button>
+      </div>
+      <div class="home-panel pink">
+        <h2>AI Resume Builder</h2>
+        <p>Tailor your resume to any job description</p>
+        <button class="home-btn" id="home-resume-builder">Build Resume</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== AI RESUME BUILDER (integrated module, mounted by app.js) ===== -->
+  <section class="view" id="view-resume-builder">
+    <div class="rb-bar">
+      <button class="btn btn-ghost" id="rb-home-btn">← Home</button>
+      <span class="muted">AI Resume Builder</span>
+    </div>
+    <div id="rb-root" class="rb-root"></div>
+  </section>
+
+  <!-- ===== DASHBOARD ===== -->
+  <section class="view" id="view-dashboard">
+    <div class="card">
+      <div class="row-between">
+        <h1 class="title">Hi <span id="dash-name">there</span> 👋</h1>
+        <div>
+          <button class="btn btn-ghost" id="dash-home-btn">← Home</button>
+          <button class="btn btn-ghost" id="new-resume-btn">↑ Upload a new resume</button>
+        </div>
+      </div>
+      <p class="subtitle">Choose how you'd like to practise today. Your saved resume is used to generate questions — upload a new one anytime.</p>
+      <div class="choice-grid">
+        <button class="choice" id="go-interview">
+          <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+          <h3>Interview</h3>
+          <p>A full-length, proctored mock interview. Choose discussion-only or add a live coding round.</p>
+          <span class="tag">Adaptive difficulty</span>
+        </button>
+        <button class="choice green" id="go-assignment">
+          <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
+          <h3>Assignment</h3>
+          <p>A proctored set of AI-generated <b>coding problems</b> based on your skills — solve and run them. Just start.</p>
+          <span class="tag">Coding only</span>
+        </button>
+      </div>
+      <h2 class="section" style="margin-top:28px;">Past attempts</h2>
+      <div id="history"><div class="muted">Loading…</div></div>
+    </div>
+  </section>
+
+  <!-- ===== INTERVIEW TYPE ===== -->
+  <section class="view" id="view-type">
+    <div class="card">
+      <div class="stepper" id="stepper-type"></div>
+      <h1 class="title">Pick your interview format</h1>
+      <p class="subtitle">Both are voice-driven and proctored. In coding mode you answer the spoken questions first, then a live coding problem.</p>
+      <div class="choice-grid">
+        <button class="choice" id="type-discussion">
+          <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8z"/></svg></div>
+          <h3>Without coding</h3>
+          <p>Pure spoken technical discussion. The AI escalates difficulty until your depth runs out.</p>
+          <span class="tag">Voice only</span>
+        </button>
+        <button class="choice amber" id="type-coding">
+          <div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>
+          <h3>With coding</h3>
+          <p>Spoken questions first, then a live coding problem (AI-generated) run against real tests.</p>
+          <span class="tag">Voice + code</span>
+        </button>
+      </div>
+      <div class="spacer"></div>
+      <button class="link-btn" id="type-back">← Back to dashboard</button>
+    </div>
+  </section>
+
+  <!-- ===== CONSENT ===== -->
+  <section class="view" id="view-consent">
+    <div class="card center-narrow" style="max-width:560px;">
+      <div class="stepper" id="stepper-consent"></div>
+      <h1 class="title">Before we begin — your consent</h1>
+      <p class="subtitle">This is a proctored session. Please read the following, then agree to all of it with a single confirmation.</p>
+      <div id="consent-list">
+        <div class="consent-item info"><span><b>Voice recording</b> — your spoken answers are recorded and transcribed for your report.</span></div>
+        <div class="consent-item info"><span><b>Camera access</b> — your camera is used for face-presence and proctoring during the interview.</span></div>
+        <div class="consent-item info"><span><b>Gaze estimation</b> — where you look on screen is estimated on-device; sustained off-screen gaze is flagged.</span></div>
+        <div class="consent-item info"><span><b>Attention checks (“Click me”)</b> — a small “Click me” button pops up briefly at random spots on screen during the interview. Stay alert and click it whenever you spot it — missed clicks are recorded and reported.</span></div>
+        <div class="consent-item info"><span><b>Auto-termination</b> — repeatedly leaving the screen/tab, hiding your face, or a second person appearing will end the interview for suspicious activity.</span></div>
+        <div class="consent-item info"><span><b>Sharing with your institution</b> — your interview report may be shared with your educational institution.</span></div>
+      </div>
+      <label class="consent-item consent-agree"><input type="checkbox" id="consent-all"> <span><b>I have read and agree to all of the above.</b></span></label>
+      <div class="spacer"></div>
+      <div class="row-between">
+        <button class="link-btn" id="consent-back">← Back</button>
+        <button class="btn btn-primary btn-lg" id="consent-continue" disabled>I agree — continue</button>
+      </div>
+      <p class="muted" style="margin-top:12px;">Proctoring produces observations for human review — never an automatic cheating verdict.</p>
+    </div>
+  </section>
+
+  <!-- ===== DEVICE CHECK ===== -->
+  <section class="view" id="view-devicecheck">
+    <div class="card">
+      <div class="stepper" id="stepper-device"></div>
+      <h1 class="title">Device &amp; environment check</h1>
+      <p class="subtitle">Everything below must pass before you can join. Allow camera &amp; microphone when asked.</p>
+      <div class="preview-pane">
+        <video id="check-cam" class="cam-preview" muted playsinline autoplay></video>
+        <div style="flex:1;min-width:280px;">
+          <div class="check-row"><div class="check-icon">🖥️</div><div class="check-body"><div class="name">Browser compatibility</div><div class="desc">Web APIs required</div></div><span class="check-state checking" id="chk-browser">checking…</span></div>
+          <div class="check-row"><div class="check-icon">📶</div><div class="check-body"><div class="name">Network latency</div><div class="desc">Round-trip to server</div></div><span class="check-state checking" id="chk-net">checking…</span></div>
+          <div class="check-row"><div class="check-icon">🎤</div><div class="check-body"><div class="name">Microphone</div><div class="desc">Speak — watch the level</div><div class="meter"><div id="mic-meter"></div></div></div><span class="check-state checking" id="chk-mic">checking…</span></div>
+          <div class="check-row"><div class="check-icon">🔊</div><div class="check-body"><div class="name">Speakers</div><div class="desc">Play the tone, then confirm</div></div><span><button class="btn btn-ghost" id="tone-btn" style="padding:6px 12px;">Play tone</button> <button class="btn btn-ghost hidden" id="tone-ok" style="padding:6px 12px;">I heard it ✓</button></span></div>
+          <div class="check-row"><div class="check-icon">🙂</div><div class="check-body"><div class="name">Face detection</div><div class="desc">Your face must be clearly visible (only one person)</div></div><span class="check-state checking" id="chk-face">checking…</span></div>
+          <div class="check-row"><div class="check-icon">🔈</div><div class="check-body"><div class="name">Background noise</div><div class="desc">Must be quiet — no second voice</div></div><span><span class="check-state checking" id="chk-noise">—</span> <button class="btn btn-ghost" id="noise-btn" style="padding:6px 12px;">Test 3s</button></span></div>
+        </div>
+      </div>
+      <div class="spacer"></div>
+      <div class="row-between">
+        <button class="link-btn" id="device-back">← Back</button>
+        <button class="btn btn-primary btn-lg" id="device-continue" disabled>Continue to calibration →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== GAZE CALIBRATION ===== -->
+  <section class="view" id="view-calibration">
+    <div class="card" id="calib-card">
+      <div class="stepper" id="stepper-calib"></div>
+      <h1 class="title" style="margin-bottom:4px;">Gaze calibration</h1>
+      <p class="subtitle" style="margin-bottom:10px;">This maps where you look on the screen so the interview can tell if your eyes wander off-screen. When you press start, green dots appear one by one around the screen — <b>look straight at each dot</b> and keep your head still. It takes about 10 seconds. &nbsp;<b>Click “Start calibration” below to begin.</b></p>
+      <div id="calib-stage">
+        <div class="calib-dot" id="calib-dot"></div>
+        <div id="calib-instruction">Click “Start calibration” — then follow each green dot with your eyes.</div>
+      </div>
+      <div class="row-between" style="margin-top:12px;">
+        <button class="link-btn" id="calib-back">← Back</button>
+        <div>
+          <button class="btn btn-ghost" id="calib-start">Start calibration</button>
+          <button class="btn btn-primary btn-lg hidden" id="calib-join">Join interview →</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== INTERVIEW ROOM ===== -->
+  <section class="view" id="view-room">
+    <div class="row-between" style="margin-bottom:14px;">
+      <div><h1 class="title" id="room-title" style="margin-bottom:2px;">Interview in progress</h1><span class="muted" id="room-mode-label"></span></div>
+      <button class="btn btn-danger" id="end-btn">End &amp; get report</button>
+    </div>
+    <div class="progress-row"><span id="q-counter">Question 1</span><div class="progress-bar"><div id="q-progress" style="width:0"></div></div></div>
+    <div class="spacer" style="height:10px;"></div>
+
+    <div id="discussion-block">
+      <div class="interviewer">
+        <div class="avatar" id="avatar"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></div>
+        <div><div class="who">AI Interviewer</div><div class="q" id="current-question">Getting your first question ready…</div></div>
+      </div>
+      <div class="card live-card">
+        <div class="live-top">
+          <div class="live-status" id="live-status"><span class="live-dot"></span><span id="live-status-text">Getting ready…</span></div>
+          <div class="countdown" id="countdown">
+            <svg viewBox="0 0 44 44"><circle class="ring-track" cx="22" cy="22" r="19"></circle><circle class="ring-prog" id="ring-prog" cx="22" cy="22" r="19"></circle></svg>
+            <span id="countdown-num">–</span>
+          </div>
+        </div>
+        <div class="equalizer" id="equalizer"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <div class="live-caption" id="live-caption">The interview runs hands-free — just speak your answer. It moves on automatically when you pause.</div>
+        <div class="row-between" style="margin-top:12px;">
+          <span class="muted">Don't want to wait? Skip ahead anytime.</span>
+          <button class="btn btn-ghost" id="next-q">Next question →</button>
+        </div>
+        <div id="typed-fallback" class="hidden">
+          <textarea id="answer-input" placeholder="Type your answer…"></textarea>
+          <button class="btn btn-primary" id="submit-answer" style="margin-top:8px;">Submit &amp; next →</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- coding phase (coding interviews only, AFTER the spoken questions) -->
+    <div class="coding-panel hidden" id="coding-panel">
+      <div class="interviewer" style="margin-bottom:14px;"><div class="avatar"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div><div><div class="who">Coding round</div><div class="q" style="font-size:.95rem;">Good — now solve this problem, run the tests, and submit.</div></div></div>
+      <div class="row-between" style="margin-bottom:8px;"><h2 class="section" id="coding-title">Coding problem</h2><span class="check-state" id="coding-diff">medium</span></div>
+      <div class="coding-statement" id="coding-statement">Loading problem…</div>
+      <div class="editor-toolbar">
+        <select id="coding-lang"><option value="python">Python</option><option value="javascript">JavaScript</option></select>
+        <button class="btn btn-ghost" id="coding-run">▶ Run tests</button>
+        <button class="btn btn-accent" id="coding-submit" style="margin-left:auto;">Submit &amp; finish</button>
+      </div>
+      <div id="monaco-editor"></div>
+      <div class="run-result" id="coding-result"></div>
+    </div>
+  </section>
+
+  <!-- ===== REPORT ===== -->
+  <section class="view" id="view-report">
+    <div class="card">
+      <h1 class="title">Your interview report</h1>
+      <p class="subtitle" id="report-sub">Here's how the session went.</p>
+      <div id="report-banner" class="report-banner hidden"></div>
+      <div class="score-hero">
+        <div class="score-ring" id="score-ring"><div class="inner"><div><b id="score-num">0</b><span>/100</span></div></div></div>
+        <div style="flex:1;min-width:240px;">
+          <h2 class="section">Summary</h2>
+          <p id="report-summary" style="color:var(--text-2);line-height:1.6;margin-top:6px;"></p>
+          <div id="report-verdict" style="margin-top:12px;font-weight:600;"></div>
+          <button class="btn btn-primary hidden" id="report-retry" style="margin-top:14px;">🔄 Retry report</button>
+        </div>
+      </div>
+      <div class="viz-grid" id="report-viz"></div>
+      <div class="card" style="box-shadow:none;background:var(--surface-2);margin-top:14px;">
+        <h2 class="section">Per-question scores</h2>
+        <div class="qbars" id="report-qbars"></div>
+      </div>
+      <div class="report-cols">
+        <div class="card" style="box-shadow:none;background:var(--surface-2);"><h2 class="section">Strengths</h2><ul class="report-list good" id="report-strengths"></ul></div>
+        <div class="card" style="box-shadow:none;background:var(--surface-2);"><h2 class="section">Areas to improve</h2><ul class="report-list bad" id="report-improvements"></ul></div>
+      </div>
+      <div class="spacer"></div>
+      <div class="card" id="report-integrity-card" style="box-shadow:none;background:var(--surface-2);">
+        <div class="row-between"><h2 class="section">Integrity observations</h2><span class="check-state" id="integrity-badge">—</span></div>
+        <ul class="report-list bad" id="report-integrity"></ul>
+        <p class="muted" style="margin-top:8px;">Observations for human review only — not a cheating verdict.</p>
+      </div>
+      <div class="spacer"></div>
+      <div class="card hidden" id="report-coding-card" style="box-shadow:none;background:var(--surface-2);"><h2 class="section">Coding result</h2><div id="report-coding" class="muted" style="margin-top:6px;"></div></div>
+      <div class="spacer"></div>
+      <div class="row-between"><h2 class="section">Questions &amp; answers</h2><button class="btn btn-ghost" id="toggle-qa">View questions &amp; answers</button></div>
+      <div class="report-qa hidden" id="report-qa"></div>
+      <div class="spacer"></div>
+      <div class="row-between">
+        <button class="btn btn-ghost" id="report-home">← Back to dashboard</button>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-ghost" id="export-pdf">⬇ Export PDF</button>
+          <button class="btn btn-ghost" id="export-docx">⬇ Export Word</button>
+          <button class="btn btn-primary" id="report-print">Print</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- proctoring overlays -->
+<video id="proctor-cam" class="floating-cam" muted playsinline autoplay></video>
+<div class="proctor-badge" id="proctor-badge"><span class="rec-dot"></span>PROCTORED · REC</div>
+<button id="clickme" type="button">Click me</button>
+<div id="loading-overlay">
+  <div class="loading-box">
+    <div class="spinner"></div>
+    <div class="loading-title" id="loading-title">Working…</div>
+    <div class="loading-sub" id="loading-sub"></div>
+    <div class="loading-timer" id="loading-timer">0s</div>
+  </div>
+</div>
+<div id="fs-overlay">
+  <div class="fs-box">
+    <div style="font-size:1.05rem;font-weight:600;margin-bottom:6px;">You left fullscreen</div>
+    <div class="muted" style="margin-bottom:14px;">Proctored mode requires fullscreen. This was recorded.</div>
+    <button class="btn btn-primary" id="fs-resume">Return to fullscreen</button>
+  </div>
+</div>
+
+<script src="app.js?v=21" type="module"></script>
+</body>
+</html>

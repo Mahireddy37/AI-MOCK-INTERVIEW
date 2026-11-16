@@ -1,0 +1,39 @@
+Jordan Rivera
+jordan.rivera.demo@example.com | (555) 123-4567 | Austin, TX
+linkedin.com/in/jordanrivera-demo | github.com/jrivera-demo
+
+PROFESSIONAL SUMMARY
+Backend-focused software engineer with 5 years of experience building web services and APIs.
+Comfortable working across the stack, with a focus on reliability and clean data models.
+
+SKILLS
+Python, JavaScript, Node, SQL, Docker, Git, REST APIs, PostgreSQL, Redis, Linux
+
+EXPERIENCE
+Software Engineer, Northwind Logistics — Austin, TX
+March 2022 - Present
+- Built backend services using Node to manage shipment tracking for internal dispatch tools.
+- Designed PostgreSQL schemas for order and inventory data, reducing query times by 35%.
+- Wrote automated tests with Jest, increasing backend test coverage from 40% to 78%.
+- Collaborated with 3 frontend engineers to define REST API contracts for a new dashboard.
+
+Software Engineer, Bramble Retail Co. — Remote
+June 2019 - February 2022
+- Developed internal Python tools for inventory reconciliation across 12 warehouses.
+- Migrated a legacy PHP billing module to a Python/Flask service, cutting error rates by half.
+- Set up Docker-based local development environments adopted by the whole 8-person team.
+- On-call rotation for production incidents; authored runbooks for common failure modes.
+
+PROJECTS
+Shift Scheduler (personal project)
+Built a small web app for coordinating volunteer shift schedules using Flask and SQLite.
+- Implemented conflict detection so overlapping shifts are flagged automatically.
+- Deployed on a Raspberry Pi for a local community organization.
+
+EDUCATION
+B.S. in Computer Science
+University of Texas at Austin — Austin, TX
+Graduated May 2019
+
+CERTIFICATIONS
+AWS Certified Cloud Practitioner

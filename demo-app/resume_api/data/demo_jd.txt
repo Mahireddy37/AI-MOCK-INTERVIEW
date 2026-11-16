@@ -1,0 +1,28 @@
+Senior Backend Engineer (Node.js) — Fictional Company: Cascade Systems Inc.
+
+About the role
+Cascade Systems is looking for a Senior Backend Engineer to help build and scale our order
+management platform. You'll work closely with frontend and product teams to design robust,
+well-tested REST APIs.
+
+Required Qualifications
+- 4+ years of professional software engineering experience.
+- Strong experience with Node.js and building REST APIs.
+- Solid understanding of relational databases (PostgreSQL preferred).
+- Experience with Docker and containerized development workflows.
+- Comfortable writing automated tests and participating in code review.
+
+Preferred Qualifications
+- Experience with Kubernetes or other container orchestration platforms.
+- Familiarity with Redis or other caching layers.
+- Experience mentoring junior engineers.
+- AWS or other cloud platform certification.
+
+Responsibilities
+- Design and implement scalable backend services and REST APIs.
+- Own data models for order, inventory, and shipment tracking domains.
+- Improve test coverage and CI/CD practices across the backend team.
+- Participate in on-call rotation and incident response.
+- Collaborate with frontend engineers to define clean API contracts.
+
+This is a mid-to-senior level individual contributor role reporting to the Engineering Manager.

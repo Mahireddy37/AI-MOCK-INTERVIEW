@@ -1,0 +1,596 @@
+"""
+AI Mock Interview — self-contained demo server (2-terminal setup).
+
+Flow: accounts + per-user session-wise data (Postgres), AI question BANKS
+generated from the whole resume and stored per student, sessions that randomly
+sample those banks into a plan, browser voice, local code execution, on-device
+proctoring, and a report with an integrity section.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import random
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import ai_brain
+import auth
+import db
+import report_export
+import resume_mount
+import runner
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("demo-server")
+
+HERE = Path(__file__).resolve().parent
+WEB_DIR = HERE / "web"
+
+app = FastAPI(title="AI Mock Interview — Demo")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+async def _startup():
+    await db.init()
+    if _RESUME_OK:
+        await resume_mount.init_resume_db()
+    logger.info("Postgres ready (db=%s). Ollama model=%s", db.PG_DB, ai_brain.OLLAMA_MODEL)
+    asyncio.create_task(ai_brain.warm_up())
+
+
+async def current_user(authorization: str | None = Header(None)) -> dict:
+    uid = auth.verify_token(authorization.removeprefix("Bearer ").strip()) if authorization else None
+    if uid is None:
+        raise HTTPException(401, "Not signed in")
+    user = await db.get_user(uid)
+    if user is None:
+        raise HTTPException(401, "Account not found")
+    return user
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "ollama": await ai_brain.ollama_up(), "model": ai_brain.OLLAMA_MODEL}
+
+
+@app.get("/api/config")
+async def public_config():
+    """Non-secret client configuration (e.g. where the integrated Resume Builder API lives)."""
+    return resume_mount.public_config()
+
+
+# ---------------- accounts ----------------
+class SignupReq(BaseModel):
+    username: str
+    password: str
+    full_name: str | None = None
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/signup")
+async def signup(req: SignupReq):
+    username = req.username.strip().lower()
+    if len(username) < 3 or len(req.password) < 4:
+        raise HTTPException(400, "Username must be 3+ chars and password 4+ chars.")
+    if await db.get_user_by_username(username):
+        raise HTTPException(409, "That username is already taken.")
+    user = await db.create_user(username, auth.hash_password(req.password), (req.full_name or "").strip() or None)
+    return {"token": auth.sign_token(user["id"]), "username": user["username"], "full_name": user["full_name"], "has_resume": False}
+
+
+@app.post("/api/login")
+async def login(req: LoginReq):
+    user = await db.get_user_by_username(req.username.strip().lower())
+    if not user or not auth.verify_password(req.password, user["password_hash"]):
+        raise HTTPException(401, "Invalid username or password.")
+    has_resume = await db.get_latest_resume(user["id"]) is not None
+    return {"token": auth.sign_token(user["id"]), "username": user["username"], "full_name": user["full_name"], "has_resume": has_resume}
+
+
+class SsoReq(BaseModel):
+    username: str
+    full_name: str | None = None
+
+
+@app.post("/api/sso")
+async def sso(req: SsoReq):
+    username = req.username.strip().lower()
+    clean_user = "".join(c if c.isalnum() or c in "._-" else "_" for c in username)[:60]
+    if len(clean_user) < 3:
+        clean_user = f"user_{clean_user}"
+
+    user = await db.get_user_by_username(clean_user)
+    if not user:
+        full_name = (req.full_name or "").strip() or clean_user
+        user = await db.create_user(clean_user, auth.hash_password("lms_sso_auto_pass"), full_name)
+    elif req.full_name and req.full_name.strip() and user.get("full_name") != req.full_name.strip():
+        try:
+            async with db._pool.acquire() as conn:
+                await conn.execute("UPDATE users SET full_name = $1 WHERE id = $2", req.full_name.strip(), user["id"])
+            user["full_name"] = req.full_name.strip()
+        except Exception:
+            pass
+
+    has_resume = await db.get_latest_resume(user["id"]) is not None
+    return {
+        "token": auth.sign_token(user["id"]),
+        "username": user["username"],
+        "full_name": user.get("full_name") or clean_user,
+        "has_resume": has_resume,
+    }
+
+
+@app.get("/api/me")
+async def me(user: dict = Depends(current_user)):
+    has_resume = await db.get_latest_resume(user["id"]) is not None
+    return {"username": user["username"], "full_name": user["full_name"], "has_resume": has_resume}
+
+
+# ---------------- resume + banks ----------------
+def _extract_text(filename: str, data: bytes) -> str:
+    import io
+    fn = (filename or "").lower()
+    if fn.endswith(".pdf") or data[:4] == b"%PDF":
+        from pypdf import PdfReader
+        return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(data)).pages)
+    if fn.endswith(".docx") or data[:2] == b"PK":
+        from docx import Document
+        return "\n".join(p.text for p in Document(io.BytesIO(data)).paragraphs if p.text.strip())
+    return data.decode("utf-8", errors="ignore")
+
+
+# Track one background coding-bank task per resume so we never run two at once
+# (which would double-hammer the single Ollama instance) and can cancel it when the
+# interview ends so it never starves report generation.
+_bg_coding_tasks: dict[int, "asyncio.Task"] = {}
+
+
+async def _bg_coding_bank(resume_id: int, extraction: dict):
+    """Background pipeline: fill the coding-problem bank up to 8, RESUMING from
+    whatever is already saved, at LOW priority (yields to interview/report), and
+    saving INCREMENTALLY after each problem. Runs to completion unless the process
+    stops; a later session re-kicks it to continue if it didn't finish."""
+    try:
+        existing = await db.get_resume(resume_id)
+        bank = list((existing or {}).get("q_bank_coding") or [])
+        seen = {(b.get("title") or "").lower() for b in bank}
+        difficulties = ["easy", "medium", "medium", "hard", "medium", "hard", "easy", "hard"]
+        attempts = 0
+        while len(bank) < 8 and attempts < 30:
+            diff = difficulties[len(bank) % len(difficulties)]
+            attempts += 1
+            p = await ai_brain.gen_coding_problem(extraction, difficulty=diff,
+                                                  avoid_titles=[b["title"] for b in bank], priority="low")
+            if not p:
+                continue
+            key = (p.get("title") or "").lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            bank.append(p)
+            await db.update_coding_bank(resume_id, bank)     # persist after each → usable ASAP
+        if not bank:
+            await db.update_coding_bank(resume_id, [{**ai_brain.FALLBACK_CODING, "_source": "fallback"}])
+        logger.info("Coding bank complete for resume %s: %d problems", resume_id, len(bank))
+    except asyncio.CancelledError:
+        logger.info("Coding-bank generation stopped for resume %s", resume_id)
+        raise
+    except Exception:
+        logger.warning("Background coding-bank generation failed for resume %s", resume_id, exc_info=True)
+    finally:
+        _bg_coding_tasks.pop(resume_id, None)
+
+
+def _kick_coding_bank(resume_id: int, extraction: dict):
+    """Start background coding-bank generation, but never a second one for the same
+    resume while one is already running."""
+    t = _bg_coding_tasks.get(resume_id)
+    if t and not t.done():
+        return
+    _bg_coding_tasks[resume_id] = asyncio.create_task(_bg_coding_bank(resume_id, extraction))
+
+
+def _cancel_coding_bank(resume_id: int | None):
+    if resume_id is None:
+        return
+    t = _bg_coding_tasks.pop(resume_id, None)
+    if t and not t.done():
+        t.cancel()
+
+
+@app.post("/api/resume")
+async def upload_resume(file: UploadFile = File(...), user: dict = Depends(current_user)):
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(413, "File too large (10MB max).")
+    try:
+        text = _extract_text(file.filename or "resume", data)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read that file: {e}")
+    if not text.strip():
+        raise HTTPException(422, "No readable text found in that file.")
+
+    # Before the dashboard: generate the 35 interview questions AND seed 1-2 coding
+    # problems (time-boxed so the upload stays a few minutes). The remaining coding
+    # problems (up to 8) then generate in the BACKGROUND at low priority, resuming and
+    # saving incrementally, without ever blocking the interview or report.
+    extraction = await ai_brain.extract_resume(text)
+    bank = await ai_brain.gen_interview_bank(extraction, n=35)
+    coding_seed = await ai_brain.gen_coding_bank(extraction, n=2, max_seconds=140, priority="high")
+    resume_id = await db.create_resume(user["id"], file.filename or "resume", extraction, bank,
+                                       coding_seed, len(coding_seed) > 0)
+    _kick_coding_bank(resume_id, extraction)                            # background: fill the rest up to 8
+
+    levels = {"easy": 0, "medium": 0, "hard": 0}
+    for q in bank:
+        levels[q.get("level", "medium")] = levels.get(q.get("level", "medium"), 0) + 1
+    return {**extraction, "resume_id": resume_id,
+            "counts": {"interview_questions": len(bank), "levels": levels, "coding": len(coding_seed)}}
+
+
+# ---------------- sessions + plan ----------------
+class SessionStartReq(BaseModel):
+    mode: str = "interview"     # interview | assignment
+    coding: bool = False
+
+
+INTRO_QUESTIONS = [
+    "To begin, please introduce yourself.",
+    "What is your primary tech stack, and how comfortable are you with it?",
+    "Tell me about a project you're most proud of, and why.",
+]
+
+
+def _theory_item(q: dict) -> dict:
+    return {"type": "theory", "question": q["question"], "level": q.get("level", "medium")}
+
+
+def _sample_theory(bank: list, k: int) -> list:
+    order = {"easy": 0, "medium": 1, "hard": 2}
+    chosen = random.sample(bank, min(k, len(bank))) if bank else []
+    chosen.sort(key=lambda q: order.get(q.get("level", "medium"), 1))   # random pick, easy→hard order
+    return [_theory_item(q) for q in chosen]
+
+
+async def _build_plan(resume: dict, extraction: dict, mode: str, coding: bool) -> list:
+    bank = resume.get("q_bank_interview") or [{"question": q, "level": l} for q, l in ai_brain._FALLBACK_BANK]
+    coding_bank = resume.get("q_bank_coding") or []
+
+    if mode == "assignment":
+        # assignment = ONLY coding problems, chosen randomly from the coding bank
+        n_assign = 4
+        if coding_bank:
+            picks = random.sample(coding_bank, min(n_assign, len(coding_bank)))
+            random.shuffle(picks)
+            return [{"type": "coding", "problem": p} for p in picks]
+        # bank not ready yet — pending coding items, resolved lazily when reached
+        return [{"type": "coding", "pending": True} for _ in range(n_assign)]
+
+    # interviews open with mandatory basics for every candidate, then the AI-generated set
+    intro = [{"type": "theory", "question": q, "level": "easy", "intro": True} for q in INTRO_QUESTIONS]
+
+    if coding:  # interview with coding: intro + 9 spoken questions + 1 coding problem (last)
+        items = intro + _sample_theory(bank, 9)
+        # never block join on coding generation — embed a ready problem if the
+        # bank is done, otherwise mark it pending and resolve it lazily when the
+        # coding round is actually reached (see GET /api/coding/problem).
+        if coding_bank:
+            items.append({"type": "coding", "problem": random.choice(coding_bank)})
+        else:
+            items.append({"type": "coding", "pending": True})
+        return items
+
+    return intro + _sample_theory(bank, 10)  # interview without coding: intro + 10 questions
+
+
+def _sanitize_plan(plan: list) -> list:
+    """Strip test cases before sending the plan to the browser."""
+    out = []
+    for it in plan:
+        if it["type"] == "coding":
+            p = it.get("problem")
+            if p:
+                out.append({"type": "coding", "title": p["title"], "difficulty": p.get("difficulty", "medium"),
+                            "statement": p["statement"], "starter": p["starter"], "function_name": p["function_name"]})
+            else:
+                out.append({"type": "coding", "pending": True})   # frontend fetches it when reached
+        else:
+            out.append({"type": "theory", "question": it["question"], "level": it.get("level", "medium")})
+    return out
+
+
+async def _resolve_coding_item(sess: dict, item_index: int) -> dict:
+    """Fill in a pending coding item's problem and persist it. Guarantees a
+    problem renders quickly: uses the ready AI bank if available, else makes ONE
+    bounded generation attempt (≤45s), else falls back to a curated problem
+    immediately — it never hangs."""
+    plan = sess.get("plan") or []
+    item = plan[item_index]
+    if not item.get("problem"):
+        resume = await db.get_resume(sess["resume_id"]) if sess.get("resume_id") else None
+        coding_bank = (resume or {}).get("q_bank_coding") or []
+        if coding_bank:
+            item["problem"] = random.choice(coding_bank)
+        else:
+            extraction = (resume or {}).get("extraction") or {}
+            problem = None
+            try:
+                problem = await asyncio.wait_for(ai_brain.gen_coding_problem(extraction), timeout=45)
+            except Exception:
+                problem = None
+            if not problem:
+                # pick a curated fallback NOT already used elsewhere in this plan
+                used = {i.get("problem", {}).get("title") for i in plan if i.get("problem")}
+                pool = [p for p in ai_brain.FALLBACK_POOL if p["title"] not in used] or ai_brain.FALLBACK_POOL
+                problem = {**random.choice(pool), "_source": "fallback"}
+            item["problem"] = problem
+        await db.update_session_plan(sess["id"], sess["user_id"], plan)
+    return item["problem"]
+
+
+@app.post("/api/session/start")
+async def session_start(req: SessionStartReq, user: dict = Depends(current_user)):
+    if req.mode not in ("interview", "assignment"):
+        raise HTTPException(400, "mode must be 'interview' or 'assignment'")
+    resume = await db.get_latest_resume(user["id"])
+    extraction = (resume or {}).get("extraction") or {}
+    # self-heal: an old resume row (uploaded before question banks existed) has
+    # no interview bank — regenerate it now so the candidate never gets the
+    # generic fallback set.
+    if resume and not resume.get("q_bank_interview"):
+        bank = await ai_brain.gen_interview_bank(extraction, n=30)
+        await db.update_interview_bank(resume["id"], bank)
+        resume["q_bank_interview"] = bank
+    coding = bool(req.coding) and req.mode == "interview"
+    plan = await _build_plan(resume or {}, extraction, req.mode, coding)
+    session_id = await db.create_session(user["id"], resume["id"] if resume else None, req.mode, coding, plan)
+    # Coding interviews AND assignments need the coding bank — if it isn't complete
+    # (fewer than 8, e.g. after a restart), resume background generation. _kick_coding_bank
+    # is a no-op if one is already running, and _bg_coding_bank resumes from what's saved.
+    if (coding or req.mode == "assignment") and resume and len(resume.get("q_bank_coding") or []) < 8:
+        _kick_coding_bank(resume["id"], extraction)
+    return {"session_id": session_id, "mode": req.mode, "coding": coding, "plan": _sanitize_plan(plan)}
+
+
+class RunReq(BaseModel):
+    session_id: int
+    item_index: int
+    language: str = "python"
+    code: str
+
+
+@app.get("/api/coding/problem")
+async def coding_problem(session_id: int, item_index: int, user: dict = Depends(current_user)):
+    """Resolve (lazily) and return the coding problem for a plan item — statement
+    + starter only, never test cases. Called when the coding round is reached."""
+    sess = await db.get_session_for_user(session_id, user["id"])
+    if not sess:
+        raise HTTPException(404, "Session not found")
+    plan = sess.get("plan") or []
+    if item_index < 0 or item_index >= len(plan) or plan[item_index]["type"] != "coding":
+        raise HTTPException(400, "That item is not a coding problem.")
+    p = await _resolve_coding_item(sess, item_index)
+    return {"id": p.get("id"), "title": p["title"], "difficulty": p.get("difficulty", "medium"),
+            "statement": p["statement"], "starter": p["starter"], "function_name": p["function_name"],
+            "test_count": len(p.get("tests", []))}
+
+
+@app.post("/api/coding/run")
+async def coding_run(req: RunReq, user: dict = Depends(current_user)):
+    sess = await db.get_session_for_user(req.session_id, user["id"])
+    if not sess:
+        raise HTTPException(404, "Session not found")
+    plan = sess.get("plan") or []
+    if req.item_index < 0 or req.item_index >= len(plan) or plan[req.item_index]["type"] != "coding":
+        raise HTTPException(400, "That item is not a coding problem.")
+    if req.language not in ("python", "javascript"):
+        raise HTTPException(400, "Only python and javascript are supported.")
+    problem = await _resolve_coding_item(sess, req.item_index)
+    return runner.run_candidate(req.language, req.code, problem["function_name"],
+                                problem["tests"], problem.get("unordered", False))
+
+
+# ---------------- answer grading ----------------
+class EvalReq(BaseModel):
+    question: str
+    answer: str
+
+
+EVAL_SYS = "You grade interview answers. Respond with ONLY a JSON object."
+EVAL_PROMPT = """Question: {q}
+Candidate answer: {a}
+Return ONLY: {{"score": 0-100, "sufficient": true|false, "note": "one short sentence"}}
+"sufficient" is false if the answer is empty, off-topic, or shows the candidate does not know it."""
+
+
+async def _score_answer(question: str, answer: str) -> dict:
+    ans = (answer or "").strip()
+    if len(ans) < 8:
+        return {"score": 0, "sufficient": False, "note": "No substantive answer given."}
+    raw = await ai_brain.ollama_complete(EVAL_PROMPT.format(q=question, a=ans[:1500]),
+                                         system=EVAL_SYS, temperature=0.2, num_predict=160, timeout=60.0)
+    parsed = ai_brain.extract_json(raw or "")
+    if isinstance(parsed, dict) and "sufficient" in parsed:
+        try:
+            score = max(0, min(100, int(parsed.get("score", 0))))
+        except (TypeError, ValueError):
+            score = 50
+        return {"score": score, "sufficient": bool(parsed.get("sufficient")), "note": str(parsed.get("note", "")).strip()[:200]}
+    words = len(ans.split())
+    return {"score": min(90, 30 + words), "sufficient": words >= 12,
+            "note": "Answer recorded." if words >= 12 else "Answer seems brief."}
+
+
+@app.post("/api/evaluate-answer")
+async def evaluate_answer(req: EvalReq, user: dict = Depends(current_user)):
+    return await _score_answer(req.question, req.answer)
+
+
+# ---------------- complete + report ----------------
+class CompleteReq(BaseModel):
+    session_id: int
+    transcript: list[dict] = []      # [{type, question, answer, score, note}]
+    coding_result: dict | None = None
+    proctoring: dict = {}
+
+
+REPORT_SYS = "You write concise, constructive interview reports. Respond with ONLY a JSON object."
+REPORT_PROMPT = """Write a short interview report from this transcript.
+Return ONLY: {{"summary": "2-3 sentences", "strengths": ["...","..."],
+  "improvements": ["...","..."], "verdict": "one short recommendation line"}}
+Transcript (question / answer / score):
+{lines}"""
+
+
+def _integrity_summary(proctoring: dict) -> dict:
+    events = proctoring.get("events", []) if isinstance(proctoring, dict) else []
+    counts = {"tab_switch": 0, "copy_paste": 0, "fullscreen_exit": 0, "gaze_off_screen": 0,
+              "multiple_faces": 0, "face_absent": 0, "background_noise": 0}
+    gaze_ms = 0
+    for e in events:
+        t = e.get("type")
+        if t in counts:
+            counts[t] += 1
+        if t == "gaze_off_screen":
+            gaze_ms += int(e.get("durationMs", 0) or 0)
+    flags = []
+    if counts["tab_switch"]: flags.append(f"Left the interview tab/window {counts['tab_switch']}×")
+    if counts["fullscreen_exit"]: flags.append(f"Exited fullscreen {counts['fullscreen_exit']}×")
+    if counts["copy_paste"]: flags.append(f"Copy/paste attempted {counts['copy_paste']}×")
+    if counts["multiple_faces"]: flags.append(f"More than one face detected {counts['multiple_faces']}×")
+    if counts["face_absent"]: flags.append(f"Face not visible {counts['face_absent']}×")
+    if counts["gaze_off_screen"]: flags.append(f"Looked off-screen {counts['gaze_off_screen']}× (~{round(gaze_ms/1000)}s)")
+    if counts["background_noise"]: flags.append(f"Background noise / second voice {counts['background_noise']}×")
+
+    # "Click me" attention checks (with the gaze point each miss occurred at)
+    att_shown = sum(1 for e in events if e.get("type") == "attention_shown")
+    att_clicked = sum(1 for e in events if e.get("type") == "attention_clicked")
+    att_missed = max(0, att_shown - att_clicked)
+    missed_points = [e.get("point") for e in events if e.get("type") == "attention_missed" and e.get("point")]
+    attention = {"shown": att_shown, "clicked": att_clicked, "missed": att_missed, "missed_points": missed_points}
+    if att_shown and att_missed:
+        at = f" at {', '.join(missed_points)}" if missed_points else ""
+        flags.append(f"Attention: missed {att_missed} of {att_shown} 'Click me' prompts{at}")
+
+    terminated = proctoring.get("terminated") if isinstance(proctoring, dict) else None
+
+    return {"counts": counts, "gaze_off_screen_ms": gaze_ms, "attention": attention, "terminated": terminated,
+            "flags": flags, "clean": not flags and not terminated, "events": events[-200:]}
+
+
+@app.post("/api/session/complete")
+async def session_complete(req: CompleteReq, user: dict = Depends(current_user)):
+    sess = await db.get_session_for_user(req.session_id, user["id"])
+    if not sess:
+        raise HTTPException(404, "Session not found")
+
+    # NOTE: the background coding-bank job is NOT cancelled here — it must run until
+    # all 8 problems exist. It runs at low priority, so this report's LLM calls (high
+    # priority) preempt it and aren't starved.
+
+    # Safety net: score any theory answer still unscored (background scoring during
+    # the interview normally fills these in). Empty/skipped answers are included and
+    # score 0 (via _score_answer's short-circuit) so they count against the average
+    # instead of being silently dropped.
+    for t in req.transcript:
+        if t.get("type", "theory") == "theory" and t.get("score") is None:
+            ev = await _score_answer(t.get("question", ""), t.get("answer", ""))
+            t["score"] = ev["score"]
+            if not t.get("note"):
+                t["note"] = ev.get("note", "")
+
+    scores = [t.get("score", 0) for t in req.transcript if isinstance(t.get("score"), (int, float))]
+    avg = round(sum(scores) / len(scores)) if scores else 0
+
+    lines = "\n".join(f"- Q: {t.get('question','')}\n  A: {t.get('answer','') or '(no answer)'} [score {t.get('score',0)}]"
+                      for t in req.transcript) or "(no questions answered)"
+    raw = await ai_brain.ollama_complete(REPORT_PROMPT.format(lines=lines[:4500]),
+                                         system=REPORT_SYS, temperature=0.4, num_predict=700, timeout=90.0)
+    parsed = ai_brain.extract_json(raw or "")
+    if isinstance(parsed, dict) and parsed.get("summary"):
+        report = {"summary": str(parsed.get("summary", "")),
+                  "strengths": [str(s) for s in parsed.get("strengths", [])][:5],
+                  "improvements": [str(s) for s in parsed.get("improvements", [])][:5],
+                  "verdict": str(parsed.get("verdict", ""))}
+    else:
+        answered = sum(1 for t in req.transcript if (t.get("answer") or "").strip())
+        report = {"summary": f"Completed {answered} of {len(req.transcript)} items; average score {avg}/100.",
+                  "strengths": ["Engaged with the questions."] if answered else [],
+                  "improvements": ["Add more depth and concrete examples."],
+                  "verdict": "Promising — keep practising." if avg >= 60 else "Needs more preparation."}
+
+    integrity = _integrity_summary(req.proctoring)
+    report.update({"score": avg, "integrity": integrity, "coding_result": req.coding_result, "transcript": req.transcript})
+    await db.complete_session(req.session_id, user["id"], avg, req.transcript, req.coding_result, integrity, report)
+    return report
+
+
+@app.get("/api/sessions")
+async def sessions_list(user: dict = Depends(current_user)):
+    rows = await db.list_sessions(user["id"])
+    return {"sessions": [{"id": r["id"], "mode": r["mode"], "coding": r["coding"], "status": r["status"],
+                          "score": r["score"],
+                          "started_at": r["started_at"].isoformat() if r["started_at"] else None,
+                          "completed_at": r["completed_at"].isoformat() if r["completed_at"] else None} for r in rows]}
+
+
+@app.get("/api/session/{session_id}")
+async def session_detail(session_id: int, user: dict = Depends(current_user)):
+    """Full stored report for the reports screen's 'view questions & answers'."""
+    sess = await db.get_session_for_user(session_id, user["id"])
+    if not sess:
+        raise HTTPException(404, "Session not found")
+    return {"id": sess["id"], "mode": sess["mode"], "coding": sess["coding"], "score": sess["score"],
+            "report": sess.get("report"), "transcript": sess.get("transcript")}
+
+
+@app.get("/api/session/{session_id}/export")
+async def export_report(session_id: int, format: str = "pdf", user: dict = Depends(current_user)):
+    sess = await db.get_session_for_user(session_id, user["id"])
+    if not sess or not sess.get("report"):
+        raise HTTPException(404, "No completed report for this session")
+    report = sess["report"]
+    candidate = user.get("full_name") or user.get("username") or "Candidate"
+    mode = sess.get("mode", "interview")
+    if format == "docx":
+        data = report_export.build_docx(report, candidate, mode)
+        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ext = "docx"
+    else:
+        data = report_export.build_pdf(report, candidate, mode)
+        media = "application/pdf"
+        ext = "pdf"
+    fname = f"interview-report-{session_id}.{ext}"
+    return Response(content=data, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+_RESUME_OK = resume_mount.mount_resume_builder(app)
+
+app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", "8000"))
+    logger.info("Starting AI Mock Interview on http://localhost:%d", port)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")

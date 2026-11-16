@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Sign in — AI Interview Platform</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, Segoe UI, sans-serif;
+    max-width: 420px; margin: 80px auto; padding: 0 20px;
+    background: #0f1117; color: #e6e6e6;
+  }
+  h1 { font-size: 1.3rem; font-weight: 600; margin-bottom: 6px; }
+  p.sub { color: #9aa0a6; font-size: 0.85rem; margin-bottom: 24px; line-height: 1.5; }
+  label { display: block; margin: 14px 0 6px; font-size: 0.85rem; color: #c7cad1; }
+  input[type=text], input[type=email] {
+    width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #3a3d47;
+    background: #171922; color: #e6e6e6; font-size: 0.95rem; box-sizing: border-box;
+  }
+  button {
+    display: block; width: 100%; padding: 12px; border: none; border-radius: 8px;
+    background: #2d6cdf; color: white; font-size: 0.95rem; cursor: pointer; margin-top: 18px;
+  }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  #status { font-size: 0.85rem; color: #9aa0a6; margin-top: 14px; min-height: 1.2em; }
+  #status.error { color: #e05a76; }
+  #verify-box { display: none; margin-top: 10px; }
+  .note { font-size: 0.75rem; color: #6b7280; margin-top: 24px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <h1>Sign in</h1>
+  <p class="sub">
+    Magic-link sign-in — enter your institution ID and the email your placement office
+    already has on file (self-signup isn't permitted; contact your placement office if
+    this email isn't recognized).
+  </p>
+
+  <label for="org-input">Institution ID</label>
+  <input type="text" id="org-input" placeholder="organization UUID" />
+
+  <label for="email-input">Email</label>
+  <input type="email" id="email-input" placeholder="you@institution.edu" />
+
+  <button id="request-btn">Send magic link</button>
+
+  <div id="verify-box">
+    <label for="token-input">Magic link token</label>
+    <input type="text" id="token-input" placeholder="paste the token" />
+    <button id="verify-btn">Verify and sign in</button>
+  </div>
+
+  <div id="status"></div>
+
+  <p class="note">
+    Dev-mode note: this prototype has no email-sending infrastructure, so the token is
+    shown directly below instead of being emailed — a real deployment would only show
+    "check your email" here. See <code>server/main.py</code>'s
+    <code>/api/auth/magic-link/request</code>.
+  </p>
+
+<script type="module">
+const orgInput = document.getElementById('org-input');
+const emailInput = document.getElementById('email-input');
+const requestBtn = document.getElementById('request-btn');
+const verifyBox = document.getElementById('verify-box');
+const tokenInput = document.getElementById('token-input');
+const verifyBtn = document.getElementById('verify-btn');
+const statusEl = document.getElementById('status');
+
+function setStatus(text, isError) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle('error', !!isError);
+}
+
+requestBtn.addEventListener('click', async () => {
+  const organization_id = orgInput.value.trim();
+  const email = emailInput.value.trim();
+  if (!organization_id || !email) {
+    setStatus('Institution ID and email are both required.', true);
+    return;
+  }
+  requestBtn.disabled = true;
+  setStatus('Requesting magic link…');
+  try {
+    const res = await fetch('/api/auth/magic-link/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ organization_id, email }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStatus(`Failed: ${data.detail || res.statusText}`, true);
+      requestBtn.disabled = false;
+      return;
+    }
+    tokenInput.value = data.token || '';
+    verifyBox.style.display = 'block';
+    setStatus('Magic link token ready below (dev mode — normally emailed).');
+  } catch (e) {
+    setStatus(`Request failed: ${e.message}`, true);
+  }
+  requestBtn.disabled = false;
+});
+
+verifyBtn.addEventListener('click', async () => {
+  const token = tokenInput.value.trim();
+  if (!token) {
+    setStatus('Paste the token first.', true);
+    return;
+  }
+  verifyBtn.disabled = true;
+  setStatus('Verifying…');
+  try {
+    const res = await fetch('/api/auth/magic-link/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStatus(`Verification failed: ${data.detail || res.statusText}`, true);
+      verifyBtn.disabled = false;
+      return;
+    }
+    localStorage.setItem('session_token', data.session_token);
+    localStorage.setItem('role', data.role);
+    localStorage.setItem('user_id', data.user_id);
+    localStorage.setItem('organization_id', orgInput.value.trim());
+    setStatus('Signed in — redirecting…');
+    if (data.role === 'candidate') {
+      window.location.href = 'student/index.html';
+    } else {
+      window.location.href = 'dashboard/index.html';
+    }
+  } catch (e) {
+    setStatus(`Verification failed: ${e.message}`, true);
+    verifyBtn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

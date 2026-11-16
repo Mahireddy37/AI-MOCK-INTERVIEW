@@ -1,0 +1,11 @@
+# Minimal local-dev LiveKit server config.
+# devkey/secret are LiveKit's own well-known dev credentials — fine for
+# localhost-only prototyping, never for anything internet-reachable.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50019
+  use_external_ip: false
+keys:
+  devkey: secret

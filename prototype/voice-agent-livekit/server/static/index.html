@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>AI Interview — LiveKit Voice Prototype</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, Segoe UI, sans-serif;
+    max-width: 560px;
+    margin: 40px auto;
+    padding: 0 20px;
+    background: #0f1117;
+    color: #e6e6e6;
+  }
+  h1 { font-size: 1.3rem; font-weight: 600; margin-bottom: 4px; }
+  h2 { font-size: 0.95rem; font-weight: 600; margin: 28px 0 10px; color: #c7cad1; }
+  #status { font-size: 0.9rem; color: #9aa0a6; margin-bottom: 16px; min-height: 1.2em; }
+
+  .upload-box {
+    border: 1.5px dashed #3a3d47;
+    border-radius: 10px;
+    padding: 18px;
+    text-align: center;
+  }
+  .upload-box input[type=file] { color: #c7cad1; }
+  .upload-box small { display: block; margin-top: 8px; color: #6b7280; }
+
+  #resume-summary {
+    background: #171922;
+    border-radius: 10px;
+    padding: 14px 16px;
+    font-size: 0.88rem;
+    line-height: 1.5;
+    display: none;
+  }
+  #resume-summary.visible { display: block; }
+  #resume-summary .proj { margin: 6px 0; }
+  #resume-summary .proj b { color: #e6e6e6; }
+  #resume-summary .tech { color: #8b93a3; font-size: 0.8rem; }
+
+  #join-btn {
+    display: block; width: 100%; padding: 16px; border: none; border-radius: 10px;
+    background: #2d6cdf; color: white; font-size: 1rem; cursor: pointer; margin-top: 20px;
+  }
+  #join-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  #join-btn.connected { background: #d92d4a; }
+
+  #skip-link { display: block; text-align: center; margin-top: 10px; font-size: 0.82rem; color: #6b7280; cursor: pointer; }
+
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  .dot.live { background: #2da85a; }
+  .dot.idle { background: #4b4f58; }
+  .dot.error { background: #d92d4a; }
+
+  #proctor-row { display: flex; gap: 14px; align-items: flex-start; }
+  #proctor-video { width: 160px; height: 120px; border-radius: 8px; background: #000; object-fit: cover; flex-shrink: 0; }
+  #proctor-controls { flex: 1; }
+  #proctor-toggle {
+    width: 100%; padding: 10px; border: none; border-radius: 8px;
+    background: #2d6cdf; color: white; font-size: 0.9rem; cursor: pointer;
+  }
+  #proctor-toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+  .zone-badge {
+    display: inline-block; margin-top: 8px; padding: 3px 10px; border-radius: 20px;
+    font-size: 0.78rem; background: #22242e; color: #9aa0a6;
+  }
+  .zone-badge.zone-on_screen { background: #123d24; color: #4bcf7c; }
+  .zone-badge.zone-off_left, .zone-badge.zone-off_right, .zone-badge.zone-off_down { background: #3d2a12; color: #e0a854; }
+  .zone-badge.zone-face_absent { background: #3d1420; color: #e05a76; }
+
+  #proctor-log {
+    margin-top: 12px; max-height: 140px; overflow-y: auto; background: #171922;
+    border-radius: 8px; padding: 8px 12px; font-size: 0.75rem; color: #8b93a3;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .proctor-log-line { padding: 2px 0; border-bottom: 1px solid #20222c; }
+  .proctor-disclaimer { font-size: 0.72rem; color: #6b7280; margin-top: 8px; }
+
+  small.note { color: #6b7280; display: block; margin-top: 30px; line-height: 1.5; }
+
+  #coding-container { display: none; }
+  #coding-statement { background: #171922; border-radius: 10px; padding: 12px 14px; font-size: 0.85rem; line-height: 1.5; color: #c7cad1; margin-bottom: 10px; }
+  #coding-language { padding: 6px 10px; border-radius: 6px; background: #171922; color: #e6e6e6; border: 1px solid #3a3d47; }
+  #coding-editor { height: 280px; border-radius: 8px; overflow: hidden; margin-top: 10px; border: 1px solid #3a3d47; }
+  .coding-actions { display: flex; gap: 10px; margin-top: 10px; }
+  .coding-actions button { flex: 1; padding: 10px; border: none; border-radius: 8px; background: #2d6cdf; color: white; font-size: 0.9rem; cursor: pointer; }
+  #coding-submit { background: #2da85a; }
+  #coding-result { margin-top: 8px; display: inline-block; }
+
+  #degradation-panel { display: none; }
+  #degradation-panel.visible { display: block; }
+  #degradation-log {
+    max-height: 160px; overflow-y: auto; background: #171922; border-radius: 8px;
+    padding: 8px 12px; font-size: 0.85rem; line-height: 1.5; color: #e6e6e6; margin-bottom: 10px;
+  }
+  #degradation-log .reply-line { padding: 4px 0; border-bottom: 1px solid #20222c; }
+  #degradation-input-row { display: none; gap: 8px; }
+  #degradation-input-row.visible { display: flex; }
+  #degradation-text-input {
+    flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #3a3d47;
+    background: #171922; color: #e6e6e6; font-size: 0.9rem;
+  }
+  #degradation-send { padding: 10px 16px; border: none; border-radius: 8px; background: #2d6cdf; color: white; cursor: pointer; }
+
+  /* End-to-end buildout phase — device pre-flight check */
+  #device-check-preview { width: 160px; height: 120px; border-radius: 8px; background: #000; object-fit: cover; }
+  .device-row { display: flex; gap: 14px; align-items: center; margin: 10px 0; }
+  .device-row .label { width: 90px; color: #9aa0a6; font-size: 0.85rem; }
+  #tone-confirm-btn { display: none; margin-left: 8px; }
+  #device-continue-btn {
+    display: block; width: 100%; padding: 14px; border: none; border-radius: 10px;
+    background: #2d6cdf; color: white; font-size: 1rem; cursor: pointer; margin-top: 16px;
+  }
+  #device-continue-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  #main-flow { display: none; }
+  #main-flow.visible { display: block; }
+
+  /* Live transcript (always visible once joined) */
+  #transcript-panel { display: none; }
+  #transcript-panel.visible { display: block; }
+  #transcript-log {
+    max-height: 200px; overflow-y: auto; background: #171922; border-radius: 8px;
+    padding: 10px 14px; font-size: 0.88rem; line-height: 1.6; color: #e6e6e6;
+  }
+  #transcript-log .t-line { padding: 3px 0; border-bottom: 1px solid #20222c; }
+  #transcript-log .t-line .who { color: #6b7280; font-size: 0.75rem; margin-right: 6px; }
+
+  /* Fullscreen re-entry overlay (lockdown.js) */
+  #fullscreen-resume-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(15,17,23,0.92);
+    z-index: 1000; align-items: center; justify-content: center; flex-direction: column;
+  }
+  #fullscreen-resume-overlay.visible { display: flex; }
+  #fullscreen-resume-overlay button {
+    padding: 14px 24px; border: none; border-radius: 10px; background: #2d6cdf;
+    color: white; font-size: 1rem; cursor: pointer; margin-top: 14px;
+  }
+</style>
+</head>
+<body>
+  <h1>AI Interview — LiveKit Voice Prototype</h1>
+  <div id="mode-banner" class="zone-badge" style="margin-bottom:10px;"></div>
+  <div id="status"><span class="dot idle"></span>Checking your device first.</div>
+
+  <div id="device-check-section">
+  <h2>0. Device check</h2>
+  <div class="upload-box" style="text-align:left;">
+    <div class="device-row">
+      <span class="label">Browser</span><span id="device-browser-result" class="zone-badge">checking…</span>
+    </div>
+    <div class="device-row">
+      <span class="label">Network</span><span id="device-latency-result" class="zone-badge">checking…</span>
+    </div>
+    <div class="device-row">
+      <video id="device-check-preview" muted playsinline autoplay></video>
+      <div>
+        <div class="device-row"><span class="label">Camera</span><span id="device-camera-result" class="zone-badge">checking…</span></div>
+        <div class="device-row"><span class="label">Microphone</span><span id="device-mic-result" class="zone-badge">checking…</span></div>
+      </div>
+    </div>
+    <div class="device-row">
+      <span class="label">Speaker</span>
+      <button id="tone-btn">Play test tone</button>
+      <button id="tone-confirm-btn" class="zone-badge">I heard it ✓</button>
+    </div>
+    <small>Mic/camera presence only — no face detection here (see the proctoring section below for that). No background-noise gate; network latency is informational and never blocks.</small>
+  </div>
+  <button id="device-continue-btn" disabled>Continue</button>
+  </div><!-- #device-check-section -->
+
+  <div id="main-flow">
+  <h2>1. Consent (DPR §26.2 — required before anything else)</h2>
+  <div id="consent-box" class="upload-box" style="text-align:left;">
+    <div id="consent-items"></div>
+    <button id="consent-accept" disabled>I have read and accept all of the above</button>
+    <small>Draft disclosure copy for this prototype — not legal-reviewed.</small>
+  </div>
+  <span id="consent-status" class="zone-badge">not accepted</span>
+
+  <h2>2. Resume (.pdf or .docx)</h2>
+  <div class="upload-box">
+    <input type="file" id="resume-input" accept=".pdf,.docx" disabled />
+    <small>Extracted projects/skills are used to ground the interviewer's questions. Accept consent first.</small>
+  </div>
+  <div id="resume-summary"></div>
+  <div id="resume-confirm-box" style="display:none;">
+    <label>Name: <input type="text" id="confirm-name" /></label><br>
+    <label>Declared stack: <input type="text" id="confirm-stack" /></label><br>
+    <small>Projects/skills are used as extracted — edit the fields above if they're wrong, then confirm.</small><br>
+    <button id="resume-confirm-btn">Confirm and continue</button>
+  </div>
+  <span id="skip-link">Skip — start without a resume (generic questions)</span>
+
+  <h2>3. Video proctoring (optional)</h2>
+  <div id="proctor-row">
+    <video id="proctor-video" muted playsinline></video>
+    <div id="proctor-controls">
+      <button id="proctor-toggle">Start Monitoring</button>
+      <span id="proctor-zone" class="zone-badge">—</span>
+      <div id="proctor-status"><span class="dot idle"></span>Not started.</div>
+    </div>
+  </div>
+  <div id="proctor-log"></div>
+  <div class="proctor-disclaimer">
+    Observations only — never a cheating score or verdict. Try tabbing away, covering your camera,
+    or pasting text to see events appear.
+  </div>
+
+  <h2>3a. Gaze calibration</h2>
+  <button id="calibration-btn">Run Calibration</button>
+  <span id="calibration-result" class="zone-badge">not calibrated</span>
+  <div class="proctor-disclaimer">
+    Look at each of the 5 points as they appear (~20s total). Produces a per-session
+    <code>calibration_quality</code> score — below threshold, gaze output is tagged unreliable
+    rather than trusted silently (DPR §17.3). See <code>proctoring.js</code>'s "Gaze calibration"
+    section for how this is reinterpreted for this prototype's coarse zone classifier vs. the
+    fine-grained point-accuracy calibration a real trained regressor would need.
+  </div>
+
+  <h2>3b. Attention check baseline</h2>
+  <button id="baseline-btn">Run Baseline Check</button>
+  <span id="baseline-result" class="zone-badge">not recorded</span>
+  <div class="proctor-disclaimer">
+    One untimed practice click to establish your personal reaction-time reference (DPR §18).
+    Real attention checks start automatically in the background afterward, at randomized
+    intervals, never in the first two minutes — a small target will appear somewhere on the page;
+    click it. Latency is recorded, never scored — see <code>proctoring.js</code>'s "Attention
+    checks" section for what this simplifies vs. the full spec (no turn-boundary placement).
+  </div>
+
+  <h2>3c. Screen capture (optional)</h2>
+  <button id="screen-toggle">Share Screen</button>
+  <div id="screen-status"><span class="dot idle"></span>Not sharing.</div>
+  <div class="proctor-disclaimer">
+    Observational only, same as everything else here — logs when sharing starts/stops/ends, never
+    blocks anything. See <code>proctoring.js</code>'s "Screen capture state" section for exactly
+    which DPR event names map to which browser signal.
+  </div>
+
+  <h2>4. Interview</h2>
+  <button id="join-btn" disabled>🎤 Join Interview</button>
+  <span id="vad-status" class="zone-badge"></span>
+  <audio id="agent-audio" autoplay></audio>
+  <div class="proctor-disclaimer">
+    Client-side VAD gate (DPR §9.4): your mic is muted during silence so it's never billed as
+    STT — watch the badge above switch between "muted" and "live" as you speak and pause.
+  </div>
+  <div id="voice-provider-status" class="proctor-disclaimer" style="display:none;"></div>
+
+  <div id="transcript-panel">
+    <h2>4a. Live transcript (interviewer's questions only)</h2>
+    <div id="transcript-log"></div>
+  </div>
+
+  <h2>5. Coding (appears automatically during the coding stage)</h2>
+  <div id="coding-container">
+    <div id="coding-statement">Loading problem…</div>
+    <select id="coding-language">
+      <option value="python">Python</option>
+      <option value="javascript">JavaScript</option>
+    </select>
+    <div id="coding-editor"></div>
+    <div class="coding-actions">
+      <button id="coding-run">Run Tests</button>
+      <button id="coding-submit">Submit</button>
+    </div>
+    <div id="coding-result" class="zone-badge">—</div>
+  </div>
+  <div class="proctor-disclaimer">
+    Only shown when the agent announces the coding stage (mode-dependent — see
+    <code>agent/.env.example</code>'s <code>INTERVIEW_MODE</code>). Test cases stay server-side;
+    "Run Tests" only ever returns a pass/fail count. See <code>monaco-coding.js</code>'s header for
+    exactly what's approximated (2 of DPR's 6 languages) vs. real.
+  </div>
+
+  <h2>6. Text fallback (only appears if voice degrades)</h2>
+  <div id="degradation-panel">
+    <div id="degradation-log"></div>
+    <div id="degradation-input-row">
+      <input type="text" id="degradation-text-input" placeholder="Type your answer…" />
+      <button id="degradation-send">Send</button>
+    </div>
+  </div>
+  <div class="proctor-disclaimer">
+    Batch 8 (DPR §9.3): if speech-to-text or text-to-speech fails repeatedly, the interview keeps
+    going over text instead of ending — <code>agent.py</code>'s <code>on_agent_error</code>
+    degrades the affected direction after 3 consecutive failures. This panel is normally hidden;
+    it's driven entirely by the agent's <code>degradation_changed</code>/<code>interviewer_reply_text</code>
+    data-channel messages, never shown proactively.
+  </div>
+
+  </div><!-- #main-flow -->
+
+  <div id="fullscreen-resume-overlay">
+    <div>You left fullscreen — the session continues, but proctored mode expects fullscreen.</div>
+    <button id="fullscreen-resume-btn">Click to resume fullscreen</button>
+  </div>
+
+  <small class="note">
+    Real stack: LiveKit WebRTC transport; voice STT/TTS via Sarvam AI, falling back to Deepgram
+    (<code>shared/voice_client.py</code>); an LLM via a switchable provider — OpenRouter, AWS
+    Bedrock, or a local Ollama server, zero-cloud-key (<code>shared/llm_client.py</code>) —
+    running through the <code>voice-agent</code> LiveKit Agents worker, same shape as
+    <code>PLAN.md</code> §7/§9. Resume text is extracted via a vision-model pass first for PDFs
+    (<code>shared/resume_vision.py</code>), falling back to pypdf/python-docx text extraction.
+    Questions and coding problems can be AI-generated from your resume
+    (<code>shared/question_generator.py</code>, <code>server/coding_problem_generator.py</code>),
+    layered on top of the existing live Director/escalation logic. Video proctoring runs entirely
+    on-device (MediaPipe, in <code>proctoring.js</code>) — only discrete events leave the
+    browser, never frames; see that file's header for exactly which signals are approximated.
+  </small>
+
+<script type="module">
+import { initProctoring, runBaselineAttentionCheck, startAttentionChecks, initScreenCapture, runGazeCalibration, setSessionId as setProctoringSessionId } from './proctoring.js';
+import { attachVadGate } from './vad-gate.js';
+import { initMonacoCoding, handleStageChanged, handleProblemChanged, setRoom, setSessionId as setMonacoSessionId, setResumeHash } from './monaco-coding.js';
+import { initDeviceCheck, stopDeviceCheck } from './device-check.js';
+import { initLockdown, stopLockdown, resumeFullscreen, setSessionId as setLockdownSessionId } from './lockdown.js';
+
+// End-to-end buildout phase: ?mode=discussion|coding|drill|assignment from
+// the student dashboard's mode picker / Assignment button (server/static/
+// student/index.html). Defaults to 'discussion' — fully backward-compatible
+// with opening this page directly, unparented, exactly like before this
+// phase.
+const urlParams = new URLSearchParams(window.location.search);
+const selectedMode = urlParams.get('mode') || 'discussion';
+document.getElementById('mode-banner').textContent = `Mode: ${selectedMode}`;
+
+// Attached to every fetch call below that already accepts an optional
+// principal (get_principal_optional) — additive only: the anonymous flow
+// keeps working exactly as before when no token is present in localStorage
+// (e.g. this page opened directly, without going through login/dashboard).
+const sessionToken = localStorage.getItem('session_token');
+function authHeaders(extra = {}) {
+  return sessionToken ? { ...extra, 'Authorization': `Bearer ${sessionToken}` } : extra;
+}
+
+// --- 0. Device check — gates everything else behind it ---------------------
+const deviceContinueBtn = document.getElementById('device-continue-btn');
+initDeviceCheck({
+  browserResult: document.getElementById('device-browser-result'),
+  latencyResult: document.getElementById('device-latency-result'),
+  micResult: document.getElementById('device-mic-result'),
+  cameraResult: document.getElementById('device-camera-result'),
+  previewEl: document.getElementById('device-check-preview'),
+  toneBtn: document.getElementById('tone-btn'),
+  toneConfirmBtn: document.getElementById('tone-confirm-btn'),
+  continueBtn: deviceContinueBtn,
+});
+deviceContinueBtn.addEventListener('click', () => {
+  stopDeviceCheck();
+  document.getElementById('device-check-section').style.display = 'none';
+  document.getElementById('main-flow').classList.add('visible');
+  document.getElementById('status').innerHTML = '<span class="dot idle"></span>Review and accept the consent items to begin.';
+  document.getElementById('main-flow').scrollIntoView({ behavior: 'smooth' });
+});
+
+initMonacoCoding({
+  containerEl: document.getElementById('coding-container'),
+  editorEl: document.getElementById('coding-editor'),
+  statementEl: document.getElementById('coding-statement'),
+  languageSelectEl: document.getElementById('coding-language'),
+  runBtn: document.getElementById('coding-run'),
+  submitBtn: document.getElementById('coding-submit'),
+  resultEl: document.getElementById('coding-result'),
+});
+
+initProctoring({
+  videoEl: document.getElementById('proctor-video'),
+  statusEl: document.getElementById('proctor-status'),
+  logEl: document.getElementById('proctor-log'),
+  zoneEl: document.getElementById('proctor-zone'),
+  toggleBtn: document.getElementById('proctor-toggle'),
+});
+
+// DPR §26.3 minors hard-gate (Batch 9) — server/main.py's
+// /api/proctoring/eligibility resolves this from the AUTHENTICATED
+// principal's roster date_of_birth/parental_consent_recorded; today's
+// anonymous fallback flow (no login UI yet, see this file's other gaps)
+// always comes back allowed=true since there's no candidate identity to
+// gate on — this call is still real and will start gating correctly the
+// moment an Authorization header is actually sent somewhere in this file.
+(async () => {
+  try {
+    const res = await fetch('/api/proctoring/eligibility', { headers: authHeaders() });
+    const { camera_monitoring_allowed, reason } = await res.json();
+    if (!camera_monitoring_allowed) {
+      const toggleBtn = document.getElementById('proctor-toggle');
+      toggleBtn.disabled = true;
+      toggleBtn.textContent = 'Monitoring unavailable';
+      document.getElementById('proctor-status').innerHTML =
+        `<span class="dot idle"></span>Camera monitoring is disabled for this account (${reason}). The interview itself is unaffected.`;
+    }
+  } catch (e) {
+    console.warn('proctoring eligibility check failed — leaving monitoring enabled', e);
+  }
+})();
+
+const baselineBtn = document.getElementById('baseline-btn');
+const baselineResult = document.getElementById('baseline-result');
+baselineBtn.addEventListener('click', async () => {
+  baselineBtn.disabled = true;
+  baselineResult.textContent = 'click the target…';
+  const latencyMs = await runBaselineAttentionCheck();
+  baselineResult.textContent = `${latencyMs}ms`;
+  baselineBtn.textContent = 'Baseline recorded';
+  startAttentionChecks();
+});
+
+initScreenCapture({
+  toggleBtn: document.getElementById('screen-toggle'),
+  statusEl: document.getElementById('screen-status'),
+});
+
+const calibrationBtn = document.getElementById('calibration-btn');
+const calibrationResult = document.getElementById('calibration-result');
+calibrationBtn.addEventListener('click', async () => {
+  calibrationBtn.disabled = true;
+  calibrationResult.textContent = 'calibrating… look at each point';
+  const { quality, reliable } = await runGazeCalibration();
+  calibrationResult.textContent = quality === null ? 'skipped (camera unavailable)' : `${Math.round(quality * 100)}% ${reliable ? '(reliable)' : '(unreliable)'}`;
+  calibrationBtn.textContent = 'Re-run Calibration';
+  calibrationBtn.disabled = false;
+});
+
+const statusEl = document.getElementById('status');
+const joinBtn = document.getElementById('join-btn');
+const agentAudio = document.getElementById('agent-audio');
+const resumeInput = document.getElementById('resume-input');
+const resumeSummary = document.getElementById('resume-summary');
+const skipLink = document.getElementById('skip-link');
+const vadStatusEl = document.getElementById('vad-status');
+
+let room = null;
+let resumeReady = false;
+let resumeConfirmedOrSkipped = false;
+let consentToken = null;
+let lastExtraction = null;
+let stopVadGate = null;
+
+function setStatus(text, kind) {
+  statusEl.innerHTML = `<span class="dot ${kind || 'idle'}"></span>${text}`;
+}
+
+function updateJoinEnabled() {
+  joinBtn.disabled = !(consentToken && resumeReady && resumeConfirmedOrSkipped);
+}
+
+// --- 0. Consent (DPR §26.2) — must happen before anything else can proceed ---
+const consentItemsEl = document.getElementById('consent-items');
+const consentAcceptBtn = document.getElementById('consent-accept');
+const consentStatusEl = document.getElementById('consent-status');
+const resumeInputEl = document.getElementById('resume-input');
+let consentVersion = null;
+
+(async function loadConsentItems() {
+  try {
+    const res = await fetch('/api/consent/items');
+    const { version, items } = await res.json();
+    consentVersion = version;
+    consentItemsEl.innerHTML = Object.entries(items)
+      .map(([key, text]) => `<label style="display:block;margin:6px 0;"><input type="checkbox" class="consent-item" data-key="${key}"> ${text}</label>`)
+      .join('');
+    const checkboxes = [...document.querySelectorAll('.consent-item')];
+    checkboxes.forEach(cb => cb.addEventListener('change', () => {
+      consentAcceptBtn.disabled = !checkboxes.every(c => c.checked);
+    }));
+  } catch (e) {
+    consentItemsEl.textContent = `Could not load consent items: ${e.message}`;
+  }
+})();
+
+consentAcceptBtn.addEventListener('click', async () => {
+  consentAcceptBtn.disabled = true;
+  const checkboxes = [...document.querySelectorAll('.consent-item')];
+  const accepted_items = checkboxes.map(c => c.dataset.key);
+  try {
+    const res = await fetch('/api/consent', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ accepted_items }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      consentStatusEl.textContent = `failed: ${err.detail}`;
+      consentAcceptBtn.disabled = false;
+      return;
+    }
+    const data = await res.json();
+    consentToken = data.token;
+    consentStatusEl.textContent = 'accepted';
+    consentStatusEl.classList.add('zone-on_screen');
+    resumeInputEl.disabled = false;
+    setStatus('Consent recorded. Upload a resume or skip to begin.', 'idle');
+    updateJoinEnabled();
+  } catch (e) {
+    consentStatusEl.textContent = `failed: ${e.message}`;
+    consentAcceptBtn.disabled = false;
+  }
+});
+
+function renderResumeSummary(data) {
+  if (!data || (!data.projects?.length && !data.raw_text_fallback)) {
+    resumeSummary.classList.remove('visible');
+    return;
+  }
+  let html = '';
+  if (data.candidate_name) html += `<div><b>${data.candidate_name}</b></div>`;
+  if (data.declared_stack) html += `<div class="tech">Declared stack: ${data.declared_stack}</div>`;
+  (data.projects || []).forEach(p => {
+    html += `<div class="proj"><b>${p.name || 'Project'}</b> — ${p.description || ''}<br>` +
+            `<span class="tech">${(p.technologies || []).join(', ')}</span></div>`;
+  });
+  if (data.raw_text_fallback) {
+    html += `<div class="tech">Structured extraction failed — raw excerpt will be used instead.</div>`;
+  }
+  resumeSummary.innerHTML = html;
+  resumeSummary.classList.add('visible');
+}
+
+resumeInput.addEventListener('change', async () => {
+  const file = resumeInput.files[0];
+  if (!file) return;
+
+  setStatus('Uploading and extracting resume…', 'idle');
+  joinBtn.disabled = true;
+
+  const form = new FormData();
+  form.append('file', file);
+
+  try {
+    const res = await fetch('/api/resume', { method: 'POST', headers: authHeaders(), body: form });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      setStatus(`Resume upload failed: ${err.detail}`, 'error');
+      return;
+    }
+    const data = await res.json();
+    lastExtraction = data;
+    renderResumeSummary(data);
+    setResumeHash(data.resume_content_hash || null);
+    resumeReady = true;
+    resumeConfirmedOrSkipped = false;  // DPR §6.1: a fresh extraction always needs re-confirming
+    document.getElementById('confirm-name').value = data.candidate_name || '';
+    document.getElementById('confirm-stack').value = data.declared_stack || '';
+    document.getElementById('resume-confirm-box').style.display = 'block';
+    setStatus('Resume extracted — review and confirm below before joining.', 'idle');
+    updateJoinEnabled();
+  } catch (e) {
+    setStatus(`Resume upload failed: ${e.message}`, 'error');
+  }
+});
+
+document.getElementById('resume-confirm-btn').addEventListener('click', async () => {
+  const body = {
+    candidate_name: document.getElementById('confirm-name').value || null,
+    declared_stack: document.getElementById('confirm-stack').value || null,
+    projects: lastExtraction?.projects || [],
+    skills: lastExtraction?.skills || [],
+  };
+  try {
+    const res = await fetch('/api/resume/confirm', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      setStatus(`Confirmation failed: ${err.detail}`, 'error');
+      return;
+    }
+    resumeConfirmedOrSkipped = true;
+    setStatus('Resume confirmed. Ready to join.', 'idle');
+    document.getElementById('resume-confirm-btn').textContent = 'Confirmed ✓';
+    updateJoinEnabled();
+  } catch (e) {
+    setStatus(`Confirmation failed: ${e.message}`, 'error');
+  }
+});
+
+skipLink.addEventListener('click', () => {
+  resumeReady = true;
+  resumeConfirmedOrSkipped = true;  // nothing was extracted, so there's nothing to confirm
+  setResumeHash(null);
+  resumeSummary.classList.remove('visible');
+  document.getElementById('resume-confirm-box').style.display = 'none';
+  setStatus('No resume — interviewer will ask generic questions. Ready to join.', 'idle');
+  updateJoinEnabled();
+});
+
+async function join() {
+  joinBtn.disabled = true;
+  setStatus('Requesting token…', 'idle');
+
+  const res = await fetch(
+    `/api/token?consent_token=${encodeURIComponent(consentToken)}&mode=${encodeURIComponent(selectedMode)}`,
+    { headers: authHeaders() },
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    setStatus(`Token request failed: ${err.detail || res.status}`, 'error');
+    updateJoinEnabled();
+    return;
+  }
+  const { token, url, room: roomName, identity } = await res.json();
+
+  const { Room, RoomEvent, Track } = LivekitClient;
+  room = new Room();
+
+  room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+    if (track.kind === Track.Kind.Audio) {
+      track.attach(agentAudio);
+      setStatus(`Connected as ${identity} — interviewer is live.`, 'live');
+    }
+  });
+
+  room.on(RoomEvent.Disconnected, () => {
+    setStatus('Disconnected.', 'idle');
+    joinBtn.textContent = '🎤 Join Interview';
+    joinBtn.classList.remove('connected');
+    updateJoinEnabled();
+  });
+
+  // DPR §11.5/§16: agent -> browser stage_changed (show/hide the coding
+  // editor) — see agent/agent.py's publish_stage_changed for the sender and
+  // monaco-coding.js's handleStageChanged for the other half of this contract.
+  room.on(RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+    if (topic && topic !== 'interview') return;
+    try {
+      const message = JSON.parse(new TextDecoder().decode(payload));
+      if (message.type === 'stage_changed') handleStageChanged(message);
+      if (message.type === 'coding_problem_changed') handleProblemChanged(message);
+      if (message.type === 'degradation_changed') handleDegradationChanged(message);
+      if (message.type === 'interviewer_reply_text') appendDegradationLogLine('Interviewer', message.text);
+      if (message.type === 'session_started') handleSessionStarted(message);
+      if (message.type === 'transcript_line') appendTranscriptLine(message.role, message.text);
+      if (message.type === 'voice_provider_status') handleVoiceProviderStatus(message);
+    } catch (e) {
+      console.warn('Malformed data-channel message', e);
+    }
+  });
+
+  setStatus(`Connecting to room "${roomName}"…`, 'idle');
+  await room.connect(url, token);
+  setRoom(room);
+  await room.localParticipant.setMicrophoneEnabled(true);
+
+  // DPR §9.4/§11.2: gate the mic so silence is never billed. See
+  // vad-gate.js's header for exactly what this simplifies vs. a trained VAD.
+  const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+  if (micPub?.track?.mediaStreamTrack) {
+    stopVadGate = attachVadGate(micPub.track.mediaStreamTrack, micPub.track, {
+      onEvent: (evt) => {
+        vadStatusEl.textContent = evt === 'vad_speech_start' ? '🎤 live (speaking)' : '🔇 muted (silence — not billed)';
+      },
+    });
+    vadStatusEl.textContent = '🔇 muted (silence — not billed)';
+  } else {
+    console.warn('VAD gate not attached: microphone track publication unavailable');
+  }
+
+  setStatus('Connected — waiting for the interviewer to join…', 'live');
+  joinBtn.textContent = '🔴 Leave Interview';
+  joinBtn.classList.add('connected');
+  joinBtn.disabled = false;
+
+  // End-to-end buildout phase (DPR §17's lockdown, "fully wired" per this
+  // phase's plan) — called from this click-triggered handler specifically
+  // because requestFullscreen() needs a real user gesture. See lockdown.js's
+  // own docstring for exactly what this can and cannot achieve.
+  initLockdown({
+    containerEl: document.documentElement,
+    onExit: () => document.getElementById('fullscreen-resume-overlay').classList.add('visible'),
+  });
+}
+
+// End-to-end buildout phase: the ONLY channel the browser has for learning
+// its session_id (agent.py's publish_session_started) — every module that
+// posts session-scoped proctoring events needs this before it can flush.
+function handleSessionStarted(message) {
+  setProctoringSessionId(message.session_id);
+  setMonacoSessionId(message.session_id);
+  setLockdownSessionId(message.session_id);
+}
+
+// End-to-end buildout phase: shows which STT/TTS engine actually ended up
+// active, and — if the primary choice failed — which one(s) failed and why
+// before falling back, directly per the product ask ("mention which tool
+// failed and mention which we are falling back to"). Only rendered when
+// there's something worth telling the candidate (a real fallback
+// happened); silent on the common case where the first engine just worked.
+function handleVoiceProviderStatus(message) {
+  const el = document.getElementById('voice-provider-status');
+  const parts = [];
+  for (const [modality, result] of [['Speech-to-text', message.stt], ['Text-to-speech', message.tts]]) {
+    if (!result || !result.attempts) continue;
+    const failed = result.attempts.filter(a => !a.ok);
+    if (failed.length === 0) continue;  // first choice worked — nothing to report
+    const failedNames = failed.map(a => `${a.provider} (${a.error || 'unknown error'})`).join(', ');
+    if (result.active_provider) {
+      parts.push(`${modality}: ${failedNames} failed — using ${result.active_provider} instead.`);
+    } else {
+      parts.push(`${modality}: every engine failed (${failedNames}) — this direction is unavailable.`);
+    }
+  }
+  if (parts.length) {
+    el.textContent = parts.join(' ');
+    el.style.display = 'block';
+  }
+}
+
+function appendTranscriptLine(who, text) {
+  document.getElementById('transcript-panel').classList.add('visible');
+  const log = document.getElementById('transcript-log');
+  const line = document.createElement('div');
+  line.className = 't-line';
+  line.innerHTML = `<span class="who">${who}</span>${text}`;
+  log.appendChild(line);
+  log.scrollTop = log.scrollHeight;
+}
+
+document.getElementById('fullscreen-resume-btn').addEventListener('click', async () => {
+  await resumeFullscreen();
+  document.getElementById('fullscreen-resume-overlay').classList.remove('visible');
+});
+
+// Batch 8 (DPR §9.3 degradation ladder) — see agent.py's on_agent_error/
+// publish_degradation_changed for the sender. Once a direction degrades it
+// STAYS degraded for the rest of the session (agent-side, matching
+// InterviewState.record_component_success's docstring) — so this only ever
+// turns panel pieces ON, never back off.
+function handleDegradationChanged(message) {
+  const panel = document.getElementById('degradation-panel');
+  const inputRow = document.getElementById('degradation-input-row');
+  panel.classList.add('visible');
+  if (message.degraded_input_text) {
+    inputRow.classList.add('visible');
+    appendDegradationLogLine('System', 'Voice input is unavailable right now — type your answers below instead.');
+  }
+  if (message.degraded_output_text) {
+    appendDegradationLogLine('System', 'Voice output is unavailable right now — the interviewer’s replies will appear here as text.');
+  }
+}
+
+function appendDegradationLogLine(who, text) {
+  const log = document.getElementById('degradation-log');
+  const line = document.createElement('div');
+  line.className = 'reply-line';
+  line.textContent = `${who}: ${text}`;
+  log.appendChild(line);
+  log.scrollTop = log.scrollHeight;
+}
+
+function sendDegradedTextTurn() {
+  const input = document.getElementById('degradation-text-input');
+  const text = input.value.trim();
+  if (!text || !room) return;
+  appendDegradationLogLine('You', text);
+  const payload = new TextEncoder().encode(JSON.stringify({ type: 'text_turn', text }));
+  room.localParticipant.publishData(payload, { reliable: true, topic: 'interview' })
+    .catch((e) => console.warn('text_turn publish failed', e));
+  input.value = '';
+}
+
+document.getElementById('degradation-send').addEventListener('click', sendDegradedTextTurn);
+document.getElementById('degradation-text-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') sendDegradedTextTurn();
+});
+
+function leave() {
+  if (room) room.disconnect();
+  room = null;
+  stopVadGate?.();
+  stopVadGate = null;
+  vadStatusEl.textContent = '';
+  stopLockdown();
+  document.getElementById('fullscreen-resume-overlay').classList.remove('visible');
+}
+
+joinBtn.addEventListener('click', () => {
+  if (room) leave();
+  else join();
+});
+</script>
+</body>
+</html>

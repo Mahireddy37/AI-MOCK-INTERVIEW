@@ -1,0 +1,35 @@
+livekit-agents>=1.0
+livekit-plugins-deepgram>=1.0
+livekit-plugins-openai>=1.0
+livekit-plugins-silero>=1.0
+livekit-plugins-turn-detector>=1.0
+python-dotenv>=1.0
+httpx>=0.27
+numpy>=1.26
+asyncpg>=0.29
+redis>=5.0  # shared/redis_state.py — hot InterviewState, DPR §7.3
+
+# Sarvam AI has no official livekit-plugins-sarvam package — ../shared/
+# voice_client.py talks to its REST API directly via aiohttp (already a
+# transitive dependency of livekit-agents itself; pinned explicitly here
+# since voice_client.py imports it directly too, same reasoning as
+# aiobotocore below).
+aiohttp>=3.9
+
+# Needed only for LLM_PROVIDER=bedrock (see ../shared/llm_client.py). Included
+# by default so the provider switch really is just flipping an env var, not
+# a second pip install. livekit-plugins-aws pulls in aiobotocore itself, but
+# it's pinned here explicitly since llm_client.py imports it directly too.
+livekit-plugins-aws>=1.0
+aiobotocore>=2.15
+
+# Local, open-source STT/TTS engines (../shared/voice_client.py's
+# STT_FALLBACK_CHAIN/TTS_FALLBACK_CHAIN default tail) — zero API key, real
+# model downloads + real inference confirmed working on this project's own
+# dev machine while building this. huggingface_hub is a transitive
+# dependency of faster-whisper already, pinned here since Piper's voice
+# download also uses it directly.
+faster-whisper>=1.0
+vosk>=0.3.45
+piper-tts>=1.2
+huggingface_hub>=0.23

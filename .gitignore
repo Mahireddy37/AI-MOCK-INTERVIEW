@@ -1,0 +1,30 @@
+# --- secrets: never commit real keys (commit .env.example files only) ---
+.env
+.env.*
+!.env.example
+
+# --- user data: databases and uploaded resumes (personal information) ---
+demo-app/resume_data/
+*.db
+*.sqlite3
+**/uploads/
+
+# --- dependencies and build caches ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+*.tsbuildinfo
+dist/
+
+# --- local tooling / editor / OS ---
+.claude/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# --- superseded extraction of the original resume zip (source now lives in demo-app/) ---
+resume-builder/

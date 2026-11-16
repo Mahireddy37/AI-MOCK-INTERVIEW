@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "interview_app",
+      "credentials": [
+        {"accessKey": "interview_app", "secretKey": "localdev_minio"}
+      ],
+      "actions": ["Admin", "Read", "Write"]
+    }
+  ]
+}
