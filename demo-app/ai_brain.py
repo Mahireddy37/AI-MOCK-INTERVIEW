@@ -21,6 +21,14 @@ logger = logging.getLogger("ai-brain")
 OLLAMA_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("DEMO_LLM_MODEL", "gpt-oss:120b-cloud")
 
+# Optional: use any OpenAI-compatible API instead of Ollama (OpenRouter, Groq, ...). Set all three:
+#   LLM_BASE_URL=https://openrouter.ai/api/v1   LLM_API_KEY=...   LLM_MODEL=openai/gpt-oss-120b:free
+# When LLM_BASE_URL is empty, Ollama is used exactly as before.
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
+if LLM_BASE_URL:
+    OLLAMA_MODEL = os.environ.get("LLM_MODEL", "").strip() or OLLAMA_MODEL   # name shown in /api/health + logs
+
 # The local model serves one request at a time. Serialize all calls, AND give
 # interactive work (interview, answer scoring, report) priority over the background
 # coding-bank generation: the background job (priority="low") waits while any
@@ -47,11 +55,22 @@ async def ollama_complete(prompt: str, *, system: str = "", timeout: float = 300
     try:
         async with _OLLAMA_SEM:
             async with httpx.AsyncClient(timeout=timeout) as client:
+                if LLM_BASE_URL:
+                    messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+                    r = await client.post(
+                        f"{LLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LLM_API_KEY}"},
+                        # gpt-oss is a reasoning model: its hidden reasoning counts toward max_tokens, so leave headroom.
+                        json={"model": OLLAMA_MODEL, "messages": messages, "temperature": temperature,
+                              "max_tokens": num_predict + 2000},
+                    )
+                    r.raise_for_status()
+                    return ((r.json()["choices"][0]["message"].get("content")) or "").strip()
                 r = await client.post(f"{OLLAMA_URL}/api/generate", json=body)
                 r.raise_for_status()
                 return (r.json() or {}).get("response", "").strip()
     except Exception as e:  # noqa: BLE001
-        logger.warning("Ollama call failed (%s)", e)
+        logger.warning("LLM call failed (%s)", e)
         return None
     finally:
         if priority != "low":
@@ -64,12 +83,17 @@ async def ollama_complete(prompt: str, *, system: str = "", timeout: float = 300
 async def warm_up() -> None:
     """Fire a tiny generation so the model is loaded before the first real
     request — avoids the cold-start timeout on the first resume upload."""
+    if LLM_BASE_URL:
+        return  # hosted API: nothing to load, and warm-up calls would waste rate limit
     await ollama_complete("Reply with 'ok'.", num_predict=1, timeout=180.0)
 
 
 async def ollama_up() -> bool:
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            if LLM_BASE_URL:
+                r = await client.get(f"{LLM_BASE_URL}/models", headers={"Authorization": f"Bearer {LLM_API_KEY}"})
+                return r.status_code == 200
             return (await client.get(f"{OLLAMA_URL}/api/tags")).status_code == 200
     except Exception:
         return False
