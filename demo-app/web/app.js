@@ -11,6 +11,8 @@ const state = {
 };
 
 // ---------- helpers ----------
+const CFG = window.APP_CONFIG || {};
+const API_BASE = (CFG.apiBase || "").replace(/\/$/, "");   // "" = same origin
 const $ = (id) => document.getElementById(id);
 const views = [...document.querySelectorAll(".view")];
 function show(id) { views.forEach((v) => v.classList.toggle("active", v.id === id)); window.scrollTo({ top: 0, behavior: "smooth" }); }
@@ -33,7 +35,7 @@ async function api(path, opts = {}, retries = 2) {
   const canRetry = (opts.method || "GET").toUpperCase() === "GET";
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetch(path, { ...opts, headers: authHeaders(opts.headers || {}) });
+      const res = await fetch(API_BASE + path, { ...opts, headers: authHeaders(opts.headers || {}) });
       if (!res.ok) { let d = res.statusText; try { d = (await res.json()).detail || d; } catch {} throw new Error(d); }
       return await res.json();
     } catch (e) {
@@ -117,7 +119,8 @@ async function openResumeBuilder() {
   try {
     const cfg = await api("/api/config");
     const mod = await import(`/resume/resume-module.js?v=${cfg.resume_module_version}`);
-    resumeBuilder = mod.mountResumeBuilder(host, { apiBase: cfg.resume_api_base, getToken: () => state.token });
+    const rbBase = cfg.resume_api_base.startsWith("/") ? API_BASE + cfg.resume_api_base : cfg.resume_api_base;
+    resumeBuilder = mod.mountResumeBuilder(host, { apiBase: rbBase, getToken: () => state.token });
   } catch (e) {
     console.error("Resume Builder failed to load", e);
     host.textContent = "Could not load the Resume Builder (" + e.message + "). Refresh the page and try again.";
@@ -181,7 +184,7 @@ async function autoLoginSso(username, fullName) {
 
 // Auto-authenticate using LMS portal credentials if passed
 const urlParams = new URLSearchParams(window.location.search);
-const ssoUser = urlParams.get("lms_user") || urlParams.get("username") || urlParams.get("user") || urlParams.get("email");
+const ssoUser = !CFG.allowUrlSso ? null : urlParams.get("lms_user") || urlParams.get("username") || urlParams.get("user") || urlParams.get("email");
 const ssoName = urlParams.get("lms_name") || urlParams.get("full_name") || urlParams.get("name");
 
 (async function initAuth() {
@@ -202,7 +205,7 @@ const ssoName = urlParams.get("lms_name") || urlParams.get("full_name") || urlPa
     }
   }
 
-  window.addEventListener("message", async (e) => {
+  if (CFG.allowUrlSso) window.addEventListener("message", async (e) => {
     if (e.data && e.data.type === "LMS_AUTH" && e.data.user) {
       const { username, full_name } = e.data.user;
       if (username) {
@@ -729,7 +732,7 @@ function vizTile(label, value, pct, good) {
 async function exportReport(fmt) {
   if (!state.sessionId) { toast("No session to export."); return; }
   try {
-    const res = await fetch(`/api/session/${state.sessionId}/export?format=${fmt}`, { headers: authHeaders() });
+    const res = await fetch(`${API_BASE}/api/session/${state.sessionId}/export?format=${fmt}`, { headers: authHeaders() });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

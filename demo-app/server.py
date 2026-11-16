@@ -9,6 +9,7 @@ proctoring, and a report with an integrity section.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import random
@@ -19,6 +20,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+# Load demo-app/.env BEFORE importing modules that read settings (db, ai_brain, auth) at import time.
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
+except ImportError:
+    pass
 
 import ai_brain
 import auth
@@ -35,10 +43,14 @@ WEB_DIR = HERE / "web"
 
 app = FastAPI(title="AI Mock Interview — Demo")
 
+# CORS_ORIGINS=https://your-site.vercel.app (comma-separated). Unset = any origin, fine for local
+# development only. Auth is a Bearer header (no cookies), so credentials are not needed.
+_CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_CORS_ORIGINS or ["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -112,7 +124,12 @@ class SsoReq(BaseModel):
 
 
 @app.post("/api/sso")
-async def sso(req: SsoReq):
+async def sso(req: SsoReq, x_sso_secret: str | None = Header(None)):
+    # Trusted-server-to-server only: without SSO_SHARED_SECRET this endpoint is disabled, because it
+    # issues a login token for any username.
+    secret = os.environ.get("SSO_SHARED_SECRET", "")
+    if not secret or not hmac.compare_digest(secret, x_sso_secret or ""):
+        raise HTTPException(403, "SSO is disabled")
     username = req.username.strip().lower()
     clean_user = "".join(c if c.isalnum() or c in "._-" else "_" for c in username)[:60]
     if len(clean_user) < 3:
@@ -593,4 +610,4 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", "8000"))
     logger.info("Starting AI Mock Interview on http://localhost:%d", port)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=port, log_level="info")

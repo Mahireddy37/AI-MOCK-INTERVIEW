@@ -20,7 +20,7 @@ import asyncpg
 PG_HOST = os.environ.get("PGHOST", "localhost")
 PG_PORT = int(os.environ.get("PGPORT", "5432"))
 PG_USER = os.environ.get("PGUSER", "postgres")
-PG_PASSWORD = os.environ.get("PGPASSWORD", "Anirudh12345@")
+PG_PASSWORD = os.environ.get("PGPASSWORD", "")   # set PGPASSWORD (env or demo-app/.env); never hard-code
 PG_DB = os.environ.get("PGDATABASE", "mock_interview_demo")
 
 _pool: asyncpg.Pool | None = None
