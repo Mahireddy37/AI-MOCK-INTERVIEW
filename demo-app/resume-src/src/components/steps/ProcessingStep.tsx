@@ -84,6 +84,9 @@ export default function ProcessingStep({ onDone, onBack }: { onDone: () => void;
   const handleRetry = async () => {
     if (!session?.resume_analysis) {
       await runAnalysis();
+      // If analysis failed, stop here so the real error stays visible (generating without it would
+      // just replace it with a misleading "Run analysis before generating" message).
+      if (useSessionStore.getState().error) return;
     }
     await generate();
   };
