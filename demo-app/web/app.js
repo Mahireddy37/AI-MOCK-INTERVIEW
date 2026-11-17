@@ -175,7 +175,6 @@ window.addEventListener("popstate", () => {
   }
 });
 $("home-resume-builder").addEventListener("click", () => { location.hash = "#/resume"; openResumeBuilder(); });
-$("rb-home-btn").addEventListener("click", () => { location.hash = "#/home"; show("view-home"); });
 $("dash-home-btn").addEventListener("click", () => show("view-home"));
 $("signout-btn").addEventListener("click", () => { localStorage.removeItem("mi_token"); location.reload(); });
 

@@ -20,15 +20,12 @@ export default function AppShell({ children, wide = false }: AppShellProps) {
     <div className="relative min-h-[70vh] overflow-hidden rounded-2xl bg-slate-50">
       <div className="page-backdrop" />
 
-      <header className="relative z-10 flex items-center justify-center px-4 py-6">
-        <Link
-          to="/"
-          className="absolute left-4 top-6 flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600"
-        >
+      <header className="relative z-10 flex flex-col-reverse items-center gap-3 px-4 py-6 sm:flex-row sm:justify-center">
+        <Stepper currentStep={(step as Step) || "job"} />
+        <Link to="/" className="btn-secondary self-end sm:absolute sm:right-4 sm:top-5">
           <ArrowLeft size={14} />
           Dashboard
         </Link>
-        <Stepper currentStep={(step as Step) || "job"} />
       </header>
 
       {loading && (
