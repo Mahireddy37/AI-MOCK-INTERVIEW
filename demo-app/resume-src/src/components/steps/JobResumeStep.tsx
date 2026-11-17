@@ -72,7 +72,7 @@ export default function JobResumeStep({ onNext }: { onNext: () => void }) {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 pt-8">
+    <div className="mx-auto w-full max-w-[1800px] space-y-6 pt-8">
       <div>
         <span className="badge mb-3 border border-brand-100 bg-white text-brand-600 shadow-sm">
           <Sparkles size={12} /> Step 1 of 3

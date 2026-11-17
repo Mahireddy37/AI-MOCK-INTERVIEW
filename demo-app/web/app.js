@@ -24,7 +24,7 @@ let lastNavHash = location.hash;
 function show(id) {
   const prev = document.querySelector(".view.active")?.id;
   views.forEach((v) => v.classList.toggle("active", v.id === id));
-  document.querySelector(".app-shell")?.classList.toggle("wide", id === "view-resume-builder");   // Resume Builder uses the full page width
+  document.querySelector(".app-shell")?.classList.toggle("wide", id !== "view-room");   // every page fills the screen, except the interview room (left exactly as it was)
   window.scrollTo({ top: 0, behavior: "smooth" });
   const hash = ROUTE_OF[id];
   if (hash && state.user && location.hash !== hash) {

@@ -12,7 +12,7 @@ interface AppShellProps {
   wide?: boolean;
 }
 
-export default function AppShell({ children, wide = false }: AppShellProps) {
+export default function AppShell({ children }: AppShellProps) {
   const { step } = useParams();
   const { loading, error, clearError } = useSessionStore();
 
@@ -29,13 +29,13 @@ export default function AppShell({ children, wide = false }: AppShellProps) {
       </header>
 
       {loading && (
-        <div className="relative z-10 mx-auto h-0.5 max-w-6xl overflow-hidden rounded-full bg-brand-100">
+        <div className="relative z-10 mx-auto h-0.5 max-w-[1800px] overflow-hidden rounded-full bg-brand-100">
           <div className="h-full w-1/3 animate-[loading_1.2s_ease-in-out_infinite] rounded-full bg-brand-600" />
         </div>
       )}
 
       {error && (
-        <div className="relative z-10 mx-auto mt-4 flex max-w-5xl items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+        <div className="relative z-10 mx-auto mt-4 flex max-w-[1800px] items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <p className="flex-1">{error}</p>
           <button onClick={clearError} className="text-red-500 hover:text-red-700">
@@ -44,7 +44,7 @@ export default function AppShell({ children, wide = false }: AppShellProps) {
         </div>
       )}
 
-      <main className={`relative z-10 mx-auto px-4 pb-16 pt-2 ${wide ? "w-full max-w-[1800px]" : "max-w-5xl"}`}>{children}</main>
+      <main className="relative z-10 mx-auto w-full max-w-[1800px] px-4 pb-16 pt-2">{children}</main>
 
       <style>{`
         @keyframes loading {

@@ -46,7 +46,7 @@ body {
 
 /* ---------- layout ---------- */
 .app-shell { max-width: 1080px; margin: 0 auto; padding: 28px 24px 64px; }
-.app-shell.wide { max-width: none; }   /* set only while the Resume Builder is open */
+.app-shell.wide { max-width: none; }   /* set on every page except the interview room (see show() in app.js) */
 .topbar {
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 26px;
@@ -322,7 +322,7 @@ textarea { resize: vertical; min-height: 96px; }
 /* sized to the viewport so the whole calibration page (and every dot) fits without scrolling */
 #calib-stage { position: relative; height: min(46vh, 420px); min-height: 240px; border-radius: var(--radius);
   background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
-#view-calibration .card { max-width: 920px; margin: 0 auto; }
+#view-calibration .card { max-width: none; margin: 0 auto; }
 .calib-dot { position: absolute; width: 26px; height: 26px; border-radius: 50%; left: 50%; top: 50%;
   transform: translate(-50%, -50%); background: radial-gradient(circle at 30% 30%, #24b473, var(--primary));
   box-shadow: 0 0 0 8px rgba(22,145,91,.18); transition: left .5s, top .5s; opacity: 0; }
@@ -449,7 +449,7 @@ html::-webkit-scrollbar { display: none; width: 0; height: 0; }
    The interview room (#view-room) is intentionally NOT a .page and is unaffected;
    shared base rules (.btn, .card, .row-between) above are not changed.
    ========================================================================== */
-.page .card-md { max-width: 600px; margin: 4vh auto 0; }
+.page .card-md { max-width: 880px; margin: 4vh auto 0; }
 .page .section-gap { margin-top: 28px; }
 .page .card-sub { box-shadow: none; background: var(--surface-2); }
 .page .card-sub-gap { margin-top: 14px; }

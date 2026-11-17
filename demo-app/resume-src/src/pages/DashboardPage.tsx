@@ -112,7 +112,7 @@ export default function DashboardPage() {
       <div className="page-backdrop" />
 
       <header className="relative z-10 flex items-center px-6 py-6">
-        <div className="mx-auto flex w-full max-w-5xl items-center gap-2 text-sm font-semibold text-slate-700">
+        <div className="mx-auto flex w-full max-w-[1800px] items-center gap-2 text-sm font-semibold text-slate-700">
           <span className="icon-badge bg-brand-600 text-white shadow-sm shadow-brand-200">
             <FileText size={16} />
           </span>
@@ -126,7 +126,7 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto max-w-5xl px-6 pb-20">
+      <main className="relative z-10 mx-auto w-full max-w-[1800px] px-6 pb-20">
         <div className="grid gap-8 lg:grid-cols-[1.4fr_1fr] lg:items-start">
           <div>
             <span className="badge mb-3 border border-brand-100 bg-white text-brand-600 shadow-sm">
