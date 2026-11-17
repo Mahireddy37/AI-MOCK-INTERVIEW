@@ -417,9 +417,10 @@ textarea { resize: vertical; min-height: 96px; }
 .viz-tile .value.good { color: var(--primary); }
 .bar-track { height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 8px; }
 .bar-track > div { height: 100%; background: linear-gradient(90deg, var(--primary), #24b473); }
-.qbars { display: flex; align-items: flex-end; gap: 6px; height: 90px; margin-top: 10px; }
-.qbars .qbar { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.qbars .qbar > .fill { width: 100%; border-radius: 6px 6px 0 0; background: linear-gradient(180deg, #24b473, var(--primary)); min-height: 3px; }
+.qbars { display: flex; align-items: flex-end; gap: 6px; height: 150px; margin-top: 10px; }
+.qbars .qbar { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }   /* fixed height so the bar's % height works */
+.qbars .qbar > .fill { width: 100%; border-radius: 6px 6px 0 0; background: linear-gradient(180deg, #24b473, var(--primary)); min-height: 3px; height: calc((100% - 38px) * var(--p, 0) / 100); }   /* 38px = score label + number label + gaps */
+.qbars .qbar > .v { font-size: .68rem; font-weight: 700; color: var(--text-2); line-height: 1; }
 .qbars .qbar > .n { font-size: .68rem; color: var(--muted); }
 
 /* ---------- home (post-login) ---------- */

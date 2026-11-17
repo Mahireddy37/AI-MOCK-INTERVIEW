@@ -863,7 +863,10 @@ function renderReport(r) {
     vizTile("Answered", `${answered}/${tr.length}`, tr.length ? Math.round(100 * answered / tr.length) : 0) +
     (codingPct !== null ? vizTile("Coding tests", codingPct + "%", codingPct) : "") +
     `<div class="viz-tile"><div class="label">Integrity</div><div class="value" style="color:${integ.clean ? "var(--primary)" : "var(--amber)"}">${integ.clean ? "Clean" : (integ.flags.length + " flag" + (integ.flags.length > 1 ? "s" : ""))}</div></div>`;
-  $("report-qbars").innerHTML = tr.map((t, i) => `<div class="qbar" title="${esc(t.question)}"><div class="fill" style="height:${Math.max(3, t.score ?? 0)}%"></div><div class="n">${i + 1}</div></div>`).join("") || '<div class="muted">No items.</div>';
+  $("report-qbars").innerHTML = tr.map((t, i) => {
+    const graded = t.score != null, pct = graded ? Math.max(0, Math.min(100, t.score)) : 0;
+    return `<div class="qbar" title="${esc(t.question)} — ${graded ? t.score + "/100" : "not graded"}"><div class="v">${graded ? t.score : "–"}</div><div class="fill" style="--p:${pct}"></div><div class="n">${i + 1}</div></div>`;
+  }).join("") || '<div class="muted">No items.</div>';
   $("report-qa").innerHTML = tr.map((t) => `<div class="qa"><span class="sc">${t.score == null ? "not graded" : t.score + "/100"}</span><div class="q">${t.type === "coding" ? "💻 " : ""}${esc(t.question)}</div><div class="a">${esc(t.answer || "(no answer)")}</div>${t.note ? `<div class="a" style="color:var(--muted)">↳ ${esc(t.note)}</div>` : ""}</div>`).join("") || '<div class="muted">No answers recorded.</div>';
   $("report-qa").classList.add("hidden"); $("toggle-qa").textContent = "View questions & answers";
 }
