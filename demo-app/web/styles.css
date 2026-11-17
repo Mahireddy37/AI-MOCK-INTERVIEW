@@ -454,7 +454,7 @@ html::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .page .card-sub-gap { margin-top: 14px; }
 
 /* top bar with the Home button, always on the left (same as the Resume Builder's bar) */
-.page .page-bar { display: flex; align-items: center; justify-content: flex-start; gap: 14px; margin-bottom: 16px; }
+.page .page-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 16px; }
 
 /* page header: title left, actions right, vertically aligned */
 .page .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 8px; }
