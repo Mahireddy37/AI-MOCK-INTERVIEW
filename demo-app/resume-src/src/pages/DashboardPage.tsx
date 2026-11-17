@@ -15,7 +15,7 @@ import type { MouseEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { api, ApiError } from "@/api/client";
+import { api } from "@/api/client";
 import type { SessionSummary } from "@/types/session";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -53,29 +53,16 @@ const STEPS = [
   },
 ];
 
-/** Turn an API failure into a message the user can act on (instead of failing silently). */
-function describeError(e: unknown): string {
-  if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
-    return `The Resume Builder service isn't available on the server right now (error ${e.status}). Please contact the administrator.`;
-  }
-  if (e instanceof ApiError && e.status === 401) return "Your session has expired. Please sign out and sign in again.";
-  if (e instanceof TypeError) return "Could not reach the server. Check your connection and try again.";
-  return e instanceof Error && e.message ? e.message : "Something went wrong. Please try again.";
-}
-
 export default function DashboardPage() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const load = async () => {
     setLoading(true);
     try {
       setSessions(await api.listSessions());
-    } catch (e) {
-      setError(describeError(e));
     } finally {
       setLoading(false);
     }
@@ -93,12 +80,9 @@ export default function DashboardPage() {
 
   const handleNew = async () => {
     setCreating(true);
-    setError(null);
     try {
       const session = await api.createSession();
       navigate(`/session/${session.id}/job`);
-    } catch (e) {
-      setError(describeError(e));
     } finally {
       setCreating(false);
     }
@@ -106,12 +90,9 @@ export default function DashboardPage() {
 
   const handleDemo = async () => {
     setCreating(true);
-    setError(null);
     try {
       const session = await api.createDemoSession();
       navigate(`/session/${session.id}/job`);
-    } catch (e) {
-      setError(describeError(e));
     } finally {
       setCreating(false);
     }
@@ -158,11 +139,6 @@ export default function DashboardPage() {
                 <Sparkles size={16} /> Try with sample data
               </button>
             </div>
-            {error && (
-              <div role="alert" className="mt-4 max-w-xl rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                {error}
-              </div>
-            )}
           </div>
 
           <div className="grid grid-cols-3 gap-2 lg:gap-3">
