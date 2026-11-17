@@ -113,10 +113,6 @@ export default function DashboardPage() {
 
       <header className="relative z-10 flex items-center px-6 py-6">
         <div className="mx-auto flex w-full max-w-[1800px] items-center gap-2 text-sm font-semibold text-slate-700">
-          <span className="icon-badge bg-brand-600 text-white shadow-sm shadow-brand-200">
-            <FileText size={16} />
-          </span>
-          ATS Resume Tailor
           {goHome && (
             <button type="button" onClick={goHome} className="btn-secondary ml-auto">
               <ArrowLeft size={14} />
