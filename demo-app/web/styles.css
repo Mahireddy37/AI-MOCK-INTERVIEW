@@ -96,6 +96,22 @@ input:focus, textarea:focus, select:focus {
 }
 textarea { resize: vertical; min-height: 96px; }
 
+/* password show/hide toggle */
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 48px; }
+.pw-toggle {
+  position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+  width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
+  border: none; background: transparent; color: var(--muted, #6b7280); border-radius: var(--radius-sm); cursor: pointer;
+  transition: color .15s, background .15s;
+}
+.pw-toggle:hover, .pw-toggle[aria-pressed="true"] { color: var(--primary); background: transparent; }
+.pw-wrap:focus-within .pw-toggle { color: var(--primary); }
+.pw-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.pw-toggle .icon-eye-off { display: none; }
+.pw-toggle[aria-pressed="true"] .icon-eye { display: none; }
+.pw-toggle[aria-pressed="true"] .icon-eye-off { display: block; }
+
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   padding: 12px 20px; border: none; border-radius: var(--radius-sm); font: inherit; font-weight: 600;

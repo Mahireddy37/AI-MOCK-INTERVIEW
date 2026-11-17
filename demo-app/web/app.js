@@ -61,8 +61,17 @@ function renderStepper(elId, current) {
 })();
 
 // ---------- auth ----------
+function setPasswordVisible(visible) {
+  const input = $("auth-password"), btn = $("pw-toggle");
+  input.type = visible ? "text" : "password";
+  btn.setAttribute("aria-pressed", String(visible));
+  const label = visible ? "Hide password" : "Show password";
+  btn.setAttribute("aria-label", label); btn.title = label;
+}
+$("pw-toggle").addEventListener("click", () => { setPasswordVisible($("auth-password").type === "password"); $("auth-password").focus(); });
 function setAuthMode(mode) {
   state.authMode = mode;
+  setPasswordVisible(false);                 // always re-hide when switching sign in / sign up
   $("view-auth").classList.toggle("signin", mode === "signin");
   $("auth-title").textContent = mode === "signup" ? "Create your account" : "Welcome back";
   $("auth-sub").textContent = mode === "signup" ? "Sign up to start practising. Your interviews are saved privately to your account." : "Sign in to continue.";
