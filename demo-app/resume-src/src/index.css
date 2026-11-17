@@ -54,7 +54,7 @@
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
-  background-image: radial-gradient(circle, rgba(109, 90, 232, 0.14) 1px, transparent 1px);
+  background-image: radial-gradient(circle, rgba(23, 146, 92, 0.14) 1px, transparent 1px);
   background-size: 24px 24px;
   background-position: -8px -8px;
 }
@@ -71,7 +71,7 @@
   right: -8rem;
   width: 32rem;
   height: 32rem;
-  background: radial-gradient(circle, #7c6ff0, transparent 70%);
+  background: radial-gradient(circle, #24b473, transparent 70%);
 }
 .page-backdrop::after {
   bottom: -14rem;

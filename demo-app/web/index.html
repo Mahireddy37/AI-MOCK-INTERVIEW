@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=19" />
+<link rel="stylesheet" href="styles.css?v=20" />
 </head>
 <body>
 <div id="toast"></div>
@@ -25,7 +25,7 @@
   </div>
 
   <!-- ===== SSO CONNECTING ===== -->
-  <section class="view active" id="view-sso">
+  <section class="view page active" id="view-sso">
     <div class="card center-narrow" style="text-align:center;padding:48px 24px;">
       <div style="font-size:28px;margin-bottom:12px;">🎓</div>
       <h2 class="title" style="font-size:18px;margin-bottom:6px;">Connecting LMS Account</h2>
@@ -34,7 +34,7 @@
   </section>
 
   <!-- ===== AUTH ===== -->
-  <section class="view" id="view-auth">
+  <section class="view page" id="view-auth">
     <div class="card center-narrow">
       <h1 class="title" id="auth-title">Create your account</h1>
       <p class="subtitle" id="auth-sub">Sign up to start practising. Your interviews are saved privately to your account.</p>
@@ -60,8 +60,8 @@
   </section>
 
   <!-- ===== RESUME ===== -->
-  <section class="view" id="view-resume">
-    <div class="card center-narrow" style="max-width:580px;">
+  <section class="view page" id="view-resume">
+    <div class="card card-md">
       <div class="stepper" id="stepper-resume"></div>
       <h1 class="title">Upload your resume</h1>
       <p class="subtitle">We parse it, store it to your account, and the AI builds your full question set (easy→hard) for both interview modes. PDF or DOCX.</p>
@@ -72,45 +72,39 @@
         <input type="file" id="resume-input" accept=".pdf,.docx" class="hidden" />
       </div>
       <div class="form-msg" id="resume-msg"></div>
-      <div class="resume-summary hidden" id="resume-summary"></div>
-      <div id="resume-actions" class="hidden">
-        <div class="spacer"></div>
-        <button class="btn btn-primary btn-block btn-lg" id="resume-continue">This looks right — continue</button>
-      </div>
       <div class="spacer"></div>
-      <button class="link-btn" id="resume-skip">Skip — continue without a resume (generic questions)</button>
+      <button class="btn btn-ghost btn-block" id="resume-skip">Skip — continue without a resume (generic questions)</button>
     </div>
   </section>
 
   <!-- ===== EXTRACTION REVIEW ===== -->
-  <section class="view" id="view-extraction">
-    <div class="card center-narrow" style="max-width:660px;">
+  <section class="view page" id="view-extraction">
+    <div class="card card-md">
       <div class="stepper" id="stepper-extract"></div>
       <h1 class="title">Here's what we extracted</h1>
       <p class="subtitle">Review what our AI pulled from your resume — these details ground your interview and coding questions.</p>
       <div id="extract-body"></div>
-      <div class="spacer"></div>
-      <div class="row-between">
-        <button class="link-btn" id="extract-reupload">↑ Upload a different resume</button>
+      <div class="page-actions">
+        <button class="btn btn-ghost" id="extract-reupload">↑ Upload a different resume</button>
         <button class="btn btn-primary btn-lg" id="extract-continue">Continue to dashboard →</button>
       </div>
     </div>
   </section>
 
   <!-- ===== HOME (after login) ===== -->
-  <section class="view" id="view-home">
+  <section class="view page" id="view-home">
     <h1 class="title home-greet">Hi <span id="home-name">there</span> 👋</h1>
     <p class="subtitle home-sub">What would you like to do today?</p>
     <div class="home-split">
-      <div class="home-panel blue">
+      <div class="home-panel dark">
         <h2>Mock Interview</h2>
         <p>Practise a proctored, resume-driven AI interview</p>
-        <button class="home-btn" id="home-interview">Start Interview</button>
+        <button class="btn btn-ghost btn-lg" id="home-interview">Start Interview</button>
       </div>
-      <div class="home-panel pink">
+      <div class="home-panel green">
         <h2>AI Resume Builder</h2>
         <p>Tailor your resume to any job description</p>
-        <button class="home-btn" id="home-resume-builder">Build Resume</button>
+        <button class="btn btn-ghost btn-lg" id="home-resume-builder">Build Resume</button>
       </div>
     </div>
   </section>
@@ -125,11 +119,11 @@
   </section>
 
   <!-- ===== DASHBOARD ===== -->
-  <section class="view" id="view-dashboard">
+  <section class="view page" id="view-dashboard">
     <div class="card">
-      <div class="row-between">
+      <div class="page-head">
         <h1 class="title">Hi <span id="dash-name">there</span> 👋</h1>
-        <div>
+        <div class="btn-row">
           <button class="btn btn-ghost" id="dash-home-btn">← Home</button>
           <button class="btn btn-ghost" id="new-resume-btn">↑ Upload a new resume</button>
         </div>
@@ -149,13 +143,13 @@
           <span class="tag">Coding only</span>
         </button>
       </div>
-      <h2 class="section" style="margin-top:28px;">Past attempts</h2>
+      <h2 class="section section-gap">Past attempts</h2>
       <div id="history"><div class="muted">Loading…</div></div>
     </div>
   </section>
 
   <!-- ===== INTERVIEW TYPE ===== -->
-  <section class="view" id="view-type">
+  <section class="view page" id="view-type">
     <div class="card">
       <div class="stepper" id="stepper-type"></div>
       <h1 class="title">Pick your interview format</h1>
@@ -174,14 +168,15 @@
           <span class="tag">Voice + code</span>
         </button>
       </div>
-      <div class="spacer"></div>
-      <button class="link-btn" id="type-back">← Back to dashboard</button>
+      <div class="page-actions">
+        <button class="btn btn-ghost" id="type-back">← Back to dashboard</button>
+      </div>
     </div>
   </section>
 
   <!-- ===== CONSENT ===== -->
-  <section class="view" id="view-consent">
-    <div class="card center-narrow" style="max-width:560px;">
+  <section class="view page" id="view-consent">
+    <div class="card card-md">
       <div class="stepper" id="stepper-consent"></div>
       <h1 class="title">Before we begin — your consent</h1>
       <p class="subtitle">This is a proctored session. Please read the following, then agree to all of it with a single confirmation.</p>
@@ -194,9 +189,8 @@
         <div class="consent-item info"><span><b>Sharing with your institution</b> — your interview report may be shared with your educational institution.</span></div>
       </div>
       <label class="consent-item consent-agree"><input type="checkbox" id="consent-all"> <span><b>I have read and agree to all of the above.</b></span></label>
-      <div class="spacer"></div>
-      <div class="row-between">
-        <button class="link-btn" id="consent-back">← Back</button>
+      <div class="page-actions">
+        <button class="btn btn-ghost" id="consent-back">← Back</button>
         <button class="btn btn-primary btn-lg" id="consent-continue" disabled>I agree — continue</button>
       </div>
       <p class="muted" style="margin-top:12px;">Proctoring produces observations for human review — never an automatic cheating verdict.</p>
@@ -204,7 +198,7 @@
   </section>
 
   <!-- ===== DEVICE CHECK ===== -->
-  <section class="view" id="view-devicecheck">
+  <section class="view page" id="view-devicecheck">
     <div class="card">
       <div class="stepper" id="stepper-device"></div>
       <h1 class="title">Device &amp; environment check</h1>
@@ -215,21 +209,20 @@
           <div class="check-row"><div class="check-icon">🖥️</div><div class="check-body"><div class="name">Browser compatibility</div><div class="desc">Web APIs required</div></div><span class="check-state checking" id="chk-browser">checking…</span></div>
           <div class="check-row"><div class="check-icon">📶</div><div class="check-body"><div class="name">Network latency</div><div class="desc">Round-trip to server</div></div><span class="check-state checking" id="chk-net">checking…</span></div>
           <div class="check-row"><div class="check-icon">🎤</div><div class="check-body"><div class="name">Microphone</div><div class="desc">Speak — watch the level</div><div class="meter"><div id="mic-meter"></div></div></div><span class="check-state checking" id="chk-mic">checking…</span></div>
-          <div class="check-row"><div class="check-icon">🔊</div><div class="check-body"><div class="name">Speakers</div><div class="desc">Play the tone, then confirm</div></div><span><button class="btn btn-ghost" id="tone-btn" style="padding:6px 12px;">Play tone</button> <button class="btn btn-ghost hidden" id="tone-ok" style="padding:6px 12px;">I heard it ✓</button></span></div>
+          <div class="check-row"><div class="check-icon">🔊</div><div class="check-body"><div class="name">Speakers</div><div class="desc">Play the tone, then confirm</div></div><span><button class="btn btn-ghost btn-sm" id="tone-btn">Play tone</button> <button class="btn btn-ghost btn-sm hidden" id="tone-ok">I heard it ✓</button></span></div>
           <div class="check-row"><div class="check-icon">🙂</div><div class="check-body"><div class="name">Face detection</div><div class="desc">Your face must be clearly visible (only one person)</div></div><span class="check-state checking" id="chk-face">checking…</span></div>
-          <div class="check-row"><div class="check-icon">🔈</div><div class="check-body"><div class="name">Background noise</div><div class="desc">Must be quiet — no second voice</div></div><span><span class="check-state checking" id="chk-noise">—</span> <button class="btn btn-ghost" id="noise-btn" style="padding:6px 12px;">Test 3s</button></span></div>
+          <div class="check-row"><div class="check-icon">🔈</div><div class="check-body"><div class="name">Background noise</div><div class="desc">Must be quiet — no second voice</div></div><span><span class="check-state checking" id="chk-noise">—</span> <button class="btn btn-ghost btn-sm" id="noise-btn">Test 3s</button></span></div>
         </div>
       </div>
-      <div class="spacer"></div>
-      <div class="row-between">
-        <button class="link-btn" id="device-back">← Back</button>
+      <div class="page-actions">
+        <button class="btn btn-ghost" id="device-back">← Back</button>
         <button class="btn btn-primary btn-lg" id="device-continue" disabled>Continue to calibration →</button>
       </div>
     </div>
   </section>
 
   <!-- ===== GAZE CALIBRATION ===== -->
-  <section class="view" id="view-calibration">
+  <section class="view page" id="view-calibration">
     <div class="card" id="calib-card">
       <div class="stepper" id="stepper-calib"></div>
       <h1 class="title" style="margin-bottom:4px;">Gaze calibration</h1>
@@ -238,9 +231,9 @@
         <div class="calib-dot" id="calib-dot"></div>
         <div id="calib-instruction">Click “Start calibration” — then follow each green dot with your eyes.</div>
       </div>
-      <div class="row-between" style="margin-top:12px;">
-        <button class="link-btn" id="calib-back">← Back</button>
-        <div>
+      <div class="page-actions">
+        <button class="btn btn-ghost" id="calib-back">← Back</button>
+        <div class="btn-row">
           <button class="btn btn-ghost" id="calib-start">Start calibration</button>
           <button class="btn btn-primary btn-lg hidden" id="calib-join">Join interview →</button>
         </div>
@@ -299,7 +292,7 @@
   </section>
 
   <!-- ===== REPORT ===== -->
-  <section class="view" id="view-report">
+  <section class="view page" id="view-report">
     <div class="card">
       <h1 class="title">Your interview report</h1>
       <p class="subtitle" id="report-sub">Here's how the session went.</p>
@@ -314,32 +307,31 @@
         </div>
       </div>
       <div class="viz-grid" id="report-viz"></div>
-      <div class="card" style="box-shadow:none;background:var(--surface-2);margin-top:14px;">
+      <div class="card card-sub card-sub-gap">
         <h2 class="section">Per-question scores</h2>
         <div class="qbars" id="report-qbars"></div>
       </div>
       <div class="report-cols">
-        <div class="card" style="box-shadow:none;background:var(--surface-2);"><h2 class="section">Strengths</h2><ul class="report-list good" id="report-strengths"></ul></div>
-        <div class="card" style="box-shadow:none;background:var(--surface-2);"><h2 class="section">Areas to improve</h2><ul class="report-list bad" id="report-improvements"></ul></div>
+        <div class="card card-sub"><h2 class="section">Strengths</h2><ul class="report-list good" id="report-strengths"></ul></div>
+        <div class="card card-sub"><h2 class="section">Areas to improve</h2><ul class="report-list bad" id="report-improvements"></ul></div>
       </div>
       <div class="spacer"></div>
-      <div class="card" id="report-integrity-card" style="box-shadow:none;background:var(--surface-2);">
+      <div class="card card-sub" id="report-integrity-card">
         <div class="row-between"><h2 class="section">Integrity observations</h2><span class="check-state" id="integrity-badge">—</span></div>
         <ul class="report-list bad" id="report-integrity"></ul>
         <p class="muted" style="margin-top:8px;">Observations for human review only — not a cheating verdict.</p>
       </div>
       <div class="spacer"></div>
-      <div class="card hidden" id="report-coding-card" style="box-shadow:none;background:var(--surface-2);"><h2 class="section">Coding result</h2><div id="report-coding" class="muted" style="margin-top:6px;"></div></div>
+      <div class="card card-sub hidden" id="report-coding-card"><h2 class="section">Coding result</h2><div id="report-coding" class="muted" style="margin-top:6px;"></div></div>
       <div class="spacer"></div>
       <div class="row-between"><h2 class="section">Questions &amp; answers</h2><button class="btn btn-ghost" id="toggle-qa">View questions &amp; answers</button></div>
       <div class="report-qa hidden" id="report-qa"></div>
       <div class="spacer"></div>
-      <div class="row-between">
+      <div class="page-actions">
         <button class="btn btn-ghost" id="report-home">← Back to dashboard</button>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="btn btn-ghost" id="export-pdf">⬇ Export PDF</button>
+        <div class="btn-row">
           <button class="btn btn-ghost" id="export-docx">⬇ Export Word</button>
-          <button class="btn btn-primary" id="report-print">Print</button>
+          <button class="btn btn-primary" id="export-pdf">⬇ Export PDF</button>
         </div>
       </div>
     </div>
@@ -367,6 +359,6 @@
 </div>
 
 <script src="config.js"></script>
-<script src="app.js?v=22" type="module"></script>
+<script src="app.js?v=23" type="module"></script>
 </body>
 </html>

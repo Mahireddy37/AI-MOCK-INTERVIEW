@@ -336,7 +336,9 @@ textarea { resize: vertical; min-height: 96px; }
 
 /* history table */
 #history table { width: 100%; border-collapse: collapse; font-size: .86rem; }
-#history th, #history td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+#history { overflow-x: auto; }
+#history th, #history td { text-align: left; padding: 12px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
+#history th:last-child, #history td:last-child { text-align: right; }
 #history th { color: var(--muted); font-weight: 600; }
 #history .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: .74rem; background: var(--surface-2); border: 1px solid var(--border); }
 #history .pill.completed { background: var(--accent-soft); color: #0c7a56; border-color: transparent; }
@@ -420,19 +422,18 @@ textarea { resize: vertical; min-height: 96px; }
 .qbars .qbar > .n { font-size: .68rem; color: var(--muted); }
 
 /* ---------- home (post-login) ---------- */
-.home-greet { text-align: center; margin-top: 8px; }
-.home-sub { text-align: center; }
-.home-split { display: grid; grid-template-columns: 1fr 1fr; border-radius: 18px; overflow: hidden; margin-top: 20px; box-shadow: var(--shadow-lg); }
+.home-greet { margin: 0 0 6px; }
+.home-split { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 8px; }
 @media (max-width: 720px) { .home-split { grid-template-columns: 1fr; } }
-.home-panel { min-height: 300px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px; color: #fff; }
-.home-panel.blue { background: #1d40be; }
-.home-panel.pink { background: #f73872; }
-.home-panel h2 { margin: 0 0 12px; font-size: 2.2rem; font-weight: 800; color: #fff; }
-.home-panel p { margin: 0 0 28px; font-weight: 600; opacity: .95; }
-.home-btn { display: inline-block; padding: 14px 38px; border-radius: 999px; border: 0; cursor: pointer; font-weight: 800; font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; text-decoration: none; box-shadow: 0 3px 0 rgba(0,0,0,.25); transition: transform .15s; }
-.home-btn:hover { transform: translateY(-2px); }
-.home-panel.blue .home-btn { background: #b7c3f3; color: #1d40be; }
-.home-panel.pink .home-btn { background: #fbb3c8; color: #f73872; }
+.home-panel {
+  min-height: 240px; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+  padding: 28px; border-radius: var(--radius); box-shadow: var(--shadow); color: #fff;
+}
+.home-panel.dark { background: linear-gradient(135deg, var(--dark), #1b5a43); }
+.home-panel.green { background: linear-gradient(135deg, var(--primary), #24b473); }
+.home-panel h2 { margin: 0 0 8px; font-size: 1.5rem; font-weight: 700; letter-spacing: -.01em; color: #fff; }
+.home-panel p { margin: 0 0 24px; font-size: .95rem; line-height: 1.55; opacity: .92; }
+.home-panel .btn { margin-top: auto; }
 
 /* ---------- embedded resume builder ---------- */
 .rb-bar { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
@@ -441,3 +442,39 @@ textarea { resize: vertical; min-height: 96px; }
 /* hide the page-level scrollbar (scrolling by wheel/touch/keys still works) */
 html { scrollbar-width: none; -ms-overflow-style: none; }
 html::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+/* ==========================================================================
+   Consistency layer — pre-assessment and post-assessment pages only (.page).
+   The interview room (#view-room) is intentionally NOT a .page and is unaffected;
+   shared base rules (.btn, .card, .row-between) above are not changed.
+   ========================================================================== */
+.page .card-md { max-width: 600px; margin: 4vh auto 0; }
+.page .section-gap { margin-top: 28px; }
+.page .card-sub { box-shadow: none; background: var(--surface-2); }
+.page .card-sub-gap { margin-top: 14px; }
+
+/* page header: title left, actions right, vertically aligned */
+.page .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.page .page-head .title { margin: 0; }
+
+/* standard button groups and footers: secondary/back on the left, primary on the right */
+.btn-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page .page-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+.btn-sm { padding: 7px 14px; font-size: .85rem; }
+/* fixed line-height so arrow glyphs (←, ↑, ⬇) from fallback fonts don't make buttons uneven in height */
+.page .btn { line-height: 1.25; }
+
+@media (max-width: 640px) {
+  .page .card { padding: 20px 16px; }
+  .page .card-md, .page .center-narrow { margin-top: 2vh; }
+  .page h1.title { font-size: 1.4rem; }
+  .page .page-head .btn-row { width: 100%; }
+  .page .page-head .btn-row .btn { flex: 1 1 auto; }
+  .page .page-actions { flex-direction: column-reverse; align-items: stretch; }
+  .page .page-actions .btn-row { flex-direction: column-reverse; align-items: stretch; }
+  .page .page-actions .btn { width: 100%; }
+  .page .stepper { flex-wrap: wrap; row-gap: 8px; }
+  .page .cam-preview { width: 100%; max-width: 320px; height: auto; aspect-ratio: 4 / 3; }
+  .page .check-row { flex-wrap: wrap; }
+  .page .home-panel { min-height: 0; padding: 22px; }
+}

@@ -278,7 +278,7 @@ async function loadHistory() {
         <td>${s.mode}${s.coding ? " + coding" : ""}</td>
         <td><span class="pill ${s.status === "completed" ? "completed" : ""}">${s.status}</span></td>
         <td>${s.score != null ? s.score + "/100" : "—"}</td>
-        <td>${s.status === "completed" ? `<button class="link-btn" data-sid="${s.id}" style="color:var(--primary-600);font-weight:600;">View report</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
+        <td>${s.status === "completed" ? `<button class="btn btn-ghost btn-sm" data-sid="${s.id}">View report</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
     el.querySelectorAll("button[data-sid]").forEach((b) => b.addEventListener("click", () => openPastReport(b.dataset.sid)));
   } catch { el.innerHTML = '<div class="muted">Could not load history.</div>'; }
 }
@@ -291,7 +291,7 @@ async function openPastReport(sid) {
     show("view-report");
   } catch (e) { toast("Could not open report: " + e.message); }
 }
-$("new-resume-btn").addEventListener("click", () => { $("resume-summary").classList.add("hidden"); $("resume-actions").classList.add("hidden"); $("resume-msg").textContent = ""; renderStepper("stepper-resume", 0); show("view-resume"); });
+$("new-resume-btn").addEventListener("click", () => { $("resume-msg").textContent = ""; renderStepper("stepper-resume", 0); show("view-resume"); });
 $("go-interview").addEventListener("click", () => { state.flow = "interview"; renderStepper("stepper-type", 1); show("view-type"); });
 $("go-assignment").addEventListener("click", () => { state.flow = "assignment"; state.coding = false; goConsent(); });
 $("type-back").addEventListener("click", () => show("view-dashboard"));
@@ -829,4 +829,3 @@ function animateRing(target) {
 }
 $("toggle-qa").addEventListener("click", () => { const el = $("report-qa"); const hidden = el.classList.toggle("hidden"); $("toggle-qa").textContent = hidden ? "View questions & answers" : "Hide questions & answers"; });
 $("report-home").addEventListener("click", () => { loadHistory(); show("view-dashboard"); });
-$("report-print").addEventListener("click", () => window.print());
