@@ -20,6 +20,10 @@ const views = [...document.querySelectorAll(".view")];
 const ROUTE_OF = { "view-home": "#/home", "view-resume-builder": "#/resume", "view-dashboard": "#/dashboard", "view-resume": "#/upload", "view-type": "#/format" };
 const VIEW_OF = Object.fromEntries(Object.entries(ROUTE_OF).map(([v, h]) => [h, v]));
 const LOCKED_VIEWS = new Set(["view-devicecheck", "view-calibration", "view-room"]);
+// Resume Builder steps live under #/resume: "#/resume" is its start page, "#/resume/session/<id>/<step>" a step.
+const RB_HASH = "#/resume";
+const isBuilderHash = (h) => h === RB_HASH || h.startsWith(RB_HASH + "/");
+const builderPathFromHash = (h) => (h.startsWith(RB_HASH + "/") ? h.slice(RB_HASH.length) : "/");
 let lastNavHash = location.hash;
 function show(id) {
   const prev = document.querySelector(".view.active")?.id;
@@ -27,13 +31,14 @@ function show(id) {
   document.querySelector(".app-shell")?.classList.toggle("wide", id !== "view-room");   // every page fills the screen, except the interview room (left exactly as it was)
   window.scrollTo({ top: 0, behavior: "smooth" });
   const hash = ROUTE_OF[id];
-  if (hash && state.user && location.hash !== hash) {
+  const alreadyThere = id === "view-resume-builder" ? isBuilderHash(location.hash) : location.hash === hash;
+  if (hash && state.user && !alreadyThere) {
     // replace (not push) on the first page after load, and when leaving the one-off upload/review step,
     // so Back from the dashboard returns to Home instead of a page the user already finished
     const replace = !location.hash || (id === "view-dashboard" && (prev === "view-resume" || prev === "view-extraction"));
     history[replace ? "replaceState" : "pushState"](null, "", hash);
   }
-  if (hash) lastNavHash = hash;
+  if (hash) lastNavHash = alreadyThere ? location.hash : hash;
 }
 function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2800); }
 let _loadTimer = null;
@@ -129,7 +134,7 @@ function afterLogin(hasResume) {
   $("dash-name").textContent = (state.user.full_name || state.user.username).split(" ")[0];
   state.hasResume = !!hasResume;
   $("home-name").textContent = $("dash-name").textContent;
-  if (location.hash === "#/resume") openResumeBuilder(); else show("view-home");
+  if (isBuilderHash(location.hash)) openResumeBuilder(); else show("view-home");
 }
 $("home-interview").addEventListener("click", () => {
   if (state.hasResume) { loadHistory(); show("view-dashboard"); }
@@ -152,6 +157,13 @@ async function openResumeBuilder() {
       apiBase: rbBase,
       getToken: () => state.token,
       onHome: () => { location.hash = "#/home"; show("view-home"); },   // "Home" on the Resume Builder start page
+      initialPath: builderPathFromHash(location.hash),
+      onRoute: (path, replace) => {                                      // each step = one browser history entry
+        if (document.querySelector(".view.active")?.id !== "view-resume-builder") return;   // ignore late updates after leaving
+        const wanted = path === "/" ? RB_HASH : RB_HASH + path;
+        if (location.hash !== wanted) history[replace ? "replaceState" : "pushState"](null, "", wanted);
+        lastNavHash = wanted;
+      },
     });
   } catch (e) {
     console.error("Resume Builder failed to load", e);
@@ -167,18 +179,25 @@ window.addEventListener("popstate", () => {
     if (cur !== "view-room") toast("Use the Back button on this page to go back.");
     return;
   }
+  if (isBuilderHash(location.hash)) {                  // a Resume Builder step: show it and move the module to that step
+    lastNavHash = location.hash;
+    if (resumeBuilder) {
+      if (cur !== "view-resume-builder") show("view-resume-builder");
+      resumeBuilder.navigate(builderPathFromHash(location.hash));
+    } else openResumeBuilder();
+    return;
+  }
   const target = VIEW_OF[location.hash];
   if (!target || target === cur) { if (target) lastNavHash = location.hash; return; }
   lastNavHash = location.hash;
-  if (target === "view-resume-builder") openResumeBuilder();
-  else {
+  {
     if (target === "view-dashboard") loadHistory();
     if (target === "view-resume") renderStepper("stepper-resume", 0);
     if (target === "view-type") { state.flow = "interview"; renderStepper("stepper-type", 1); }
     show(target);
   }
 });
-$("home-resume-builder").addEventListener("click", () => { location.hash = "#/resume"; openResumeBuilder(); });
+$("home-resume-builder").addEventListener("click", () => { location.hash = RB_HASH; openResumeBuilder(); resumeBuilder?.navigate("/"); });
 $("dash-home-btn").addEventListener("click", () => show("view-home"));
 $("signout-btn").addEventListener("click", () => { localStorage.removeItem("mi_token"); location.reload(); });
 
