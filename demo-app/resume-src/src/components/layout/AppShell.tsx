@@ -47,7 +47,7 @@ export default function AppShell({ children, wide = false }: AppShellProps) {
         </div>
       )}
 
-      <main className={`relative z-10 mx-auto px-4 pb-16 pt-2 ${wide ? "w-[80vw] max-w-[1600px]" : "max-w-5xl"}`}>{children}</main>
+      <main className={`relative z-10 mx-auto px-4 pb-16 pt-2 ${wide ? "w-full max-w-[1800px]" : "max-w-5xl"}`}>{children}</main>
 
       <style>{`
         @keyframes loading {
