@@ -15,7 +15,25 @@ const CFG = window.APP_CONFIG || {};
 const API_BASE = (CFG.apiBase || "").replace(/\/$/, "");   // "" = same origin
 const $ = (id) => document.getElementById(id);
 const views = [...document.querySelectorAll(".view")];
-function show(id) { views.forEach((v) => v.classList.toggle("active", v.id === id)); window.scrollTo({ top: 0, behavior: "smooth" }); }
+// Browser Back/Forward (and keyboard/gesture back) only moves between these pre-/post-assessment pages.
+// The interview itself (device check, calibration, room) is never driven by the browser history.
+const ROUTE_OF = { "view-home": "#/home", "view-resume-builder": "#/resume", "view-dashboard": "#/dashboard", "view-resume": "#/upload", "view-type": "#/format" };
+const VIEW_OF = Object.fromEntries(Object.entries(ROUTE_OF).map(([v, h]) => [h, v]));
+const LOCKED_VIEWS = new Set(["view-devicecheck", "view-calibration", "view-room"]);
+let lastNavHash = location.hash;
+function show(id) {
+  const prev = document.querySelector(".view.active")?.id;
+  views.forEach((v) => v.classList.toggle("active", v.id === id));
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  const hash = ROUTE_OF[id];
+  if (hash && state.user && location.hash !== hash) {
+    // replace (not push) on the first page after load, and when leaving the one-off upload/review step,
+    // so Back from the dashboard returns to Home instead of a page the user already finished
+    const replace = !location.hash || (id === "view-dashboard" && (prev === "view-resume" || prev === "view-extraction"));
+    history[replace ? "replaceState" : "pushState"](null, "", hash);
+  }
+  if (hash) lastNavHash = hash;
+}
 function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2800); }
 let _loadTimer = null;
 function showLoading(title, sub) {
@@ -135,12 +153,26 @@ async function openResumeBuilder() {
     host.textContent = "Could not load the Resume Builder (" + e.message + "). Refresh the page and try again.";
   }
 }
-function routeFromHash() {
+// Back / Forward: show the page that matches the URL (covers every page in ROUTE_OF, not just Home + Resume Builder)
+window.addEventListener("popstate", () => {
   if (!state.user) return;
-  if (location.hash === "#/resume") openResumeBuilder();
-  else if (location.hash === "#/home") show("view-home");
-}
-window.addEventListener("hashchange", routeFromHash);
+  const cur = document.querySelector(".view.active")?.id;
+  if (LOCKED_VIEWS.has(cur)) {                         // mid-interview: stay put, use the on-page Back button
+    history.pushState(null, "", lastNavHash || "#/dashboard");
+    if (cur !== "view-room") toast("Use the Back button on this page to go back.");
+    return;
+  }
+  const target = VIEW_OF[location.hash];
+  if (!target || target === cur) { if (target) lastNavHash = location.hash; return; }
+  lastNavHash = location.hash;
+  if (target === "view-resume-builder") openResumeBuilder();
+  else {
+    if (target === "view-dashboard") loadHistory();
+    if (target === "view-resume") renderStepper("stepper-resume", 0);
+    if (target === "view-type") { state.flow = "interview"; renderStepper("stepper-type", 1); }
+    show(target);
+  }
+});
 $("home-resume-builder").addEventListener("click", () => { location.hash = "#/resume"; openResumeBuilder(); });
 $("rb-home-btn").addEventListener("click", () => { location.hash = "#/home"; show("view-home"); });
 $("dash-home-btn").addEventListener("click", () => show("view-home"));
