@@ -436,7 +436,7 @@ textarea { resize: vertical; min-height: 96px; }
 .home-panel .btn { margin-top: auto; }
 
 /* ---------- embedded resume builder ---------- */
-.rb-bar { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.rb-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
 .rb-root { display: block; min-height: 420px; }
 
 /* hide the page-level scrollbar (scrolling by wheel/touch/keys still works) */
