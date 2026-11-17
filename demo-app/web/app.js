@@ -17,7 +17,7 @@ const $ = (id) => document.getElementById(id);
 const views = [...document.querySelectorAll(".view")];
 // Browser Back/Forward (and keyboard/gesture back) only moves between these pre-/post-assessment pages.
 // The interview itself (device check, calibration, room) is never driven by the browser history.
-const ROUTE_OF = { "view-home": "#/home", "view-resume-builder": "#/resume", "view-dashboard": "#/dashboard", "view-resume": "#/upload", "view-type": "#/format" };
+const ROUTE_OF = { "view-home": "#/home", "view-resume-builder": "#/resume", "view-dashboard": "#/dashboard", "view-resume": "#/upload", "view-type": "#/format", "view-consent": "#/consent" };
 const VIEW_OF = Object.fromEntries(Object.entries(ROUTE_OF).map(([v, h]) => [h, v]));
 const LOCKED_VIEWS = new Set(["view-devicecheck", "view-calibration", "view-room"]);
 // Resume Builder steps live under #/resume: "#/resume" is its start page, "#/resume/session/<id>/<step>" a step.
@@ -189,7 +189,15 @@ window.addEventListener("popstate", () => {
   }
   const target = VIEW_OF[location.hash];
   if (!target || target === cur) { if (target) lastNavHash = location.hash; return; }
+  // after an assessment, Back must not re-enter the setup pages: go to the Dashboard instead
+  if (cur === "view-report" && (target === "view-type" || target === "view-consent")) {
+    if (target === "view-type") { history.back(); return; }   // skip the format page: the entry before it is the Dashboard
+    history.replaceState(null, "", "#/dashboard"); lastNavHash = "#/dashboard";
+    loadHistory(); show("view-dashboard");
+    return;
+  }
   lastNavHash = location.hash;
+  if (target === "view-consent") { goConsent(); return; }   // resets the checkbox and stepper like a fresh visit
   {
     if (target === "view-dashboard") loadHistory();
     if (target === "view-resume") renderStepper("stepper-resume", 0);
@@ -349,7 +357,7 @@ async function openPastReport(sid) {
 $("new-resume-btn").addEventListener("click", () => { $("resume-msg").textContent = ""; renderStepper("stepper-resume", 0); show("view-resume"); });
 $("go-interview").addEventListener("click", () => { state.flow = "interview"; renderStepper("stepper-type", 1); show("view-type"); });
 $("go-assignment").addEventListener("click", () => { state.flow = "assignment"; state.coding = false; goConsent(); });
-$("type-back").addEventListener("click", () => show("view-dashboard"));
+$("type-back").addEventListener("click", () => history.back());   // previous page = Dashboard
 $("type-discussion").addEventListener("click", () => { state.coding = false; goConsent(); });
 $("type-coding").addEventListener("click", () => { state.coding = true; goConsent(); });
 
@@ -357,7 +365,7 @@ $("type-coding").addEventListener("click", () => { state.coding = true; goConsen
 function goConsent() { renderStepper("stepper-consent", 2); resetConsent(); show("view-consent"); }
 function resetConsent() { $("consent-all").checked = false; $("consent-continue").disabled = true; }
 $("consent-all").addEventListener("change", () => { $("consent-continue").disabled = !$("consent-all").checked; });
-$("consent-back").addEventListener("click", () => show(state.flow === "assignment" ? "view-dashboard" : "view-type"));
+$("consent-back").addEventListener("click", () => history.back());   // previous page = Dashboard (Assignment) or Interview format
 $("consent-continue").addEventListener("click", () => { renderStepper("stepper-device", 3); startDeviceCheck(); show("view-devicecheck"); });
 
 // ---------- device check ----------
