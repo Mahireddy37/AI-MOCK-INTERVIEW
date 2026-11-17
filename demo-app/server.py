@@ -13,6 +13,7 @@ import hmac
 import logging
 import os
 import random
+import re
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
@@ -75,9 +76,102 @@ async def current_user(authorization: str | None = Header(None)) -> dict:
     return user
 
 
+# ---------------- speech-to-text (backup for browsers whose built-in recognition fails) ----------------
+# Any OpenAI-compatible /audio/transcriptions endpoint works (Groq has a free Whisper tier):
+#   Groq:   STT_BASE_URL=https://api.groq.com/openai/v1  STT_API_KEY=gsk_...  STT_MODEL=whisper-large-v3-turbo
+#   OpenAI: STT_API_KEY=sk-...   (base URL and model default to OpenAI / whisper-1)
+# Unset STT_* falls back to LLM_* (if LLM_BASE_URL is Groq) or OPENAI_API_KEY.
+def _stt_config() -> tuple[str, str, str] | None:
+    base = os.environ.get("STT_BASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("STT_API_KEY", "").strip()
+    model = os.environ.get("STT_MODEL", "").strip()
+    if not key:
+        llm_base = os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
+        if "groq.com" in llm_base:
+            base, key = llm_base, os.environ.get("LLM_API_KEY", "").strip()
+        else:
+            key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not key:
+        return None
+    if not base:
+        base = "https://api.openai.com/v1"
+    if not model:
+        model = "whisper-large-v3-turbo" if "groq.com" in base else "whisper-1"
+    return base, key, model
+
+
+@app.post("/api/transcribe")
+async def transcribe(file: UploadFile = File(...), user: dict = Depends(current_user)):
+    cfg = _stt_config()
+    if cfg is None:
+        raise HTTPException(503, "Server speech-to-text is not configured")
+    base, key, model = cfg
+    data = await file.read()
+    if len(data) < 1500:                       # too short to contain speech
+        return {"text": ""}
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Audio segment too large")
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(
+                f"{base}/audio/transcriptions",
+                headers={"Authorization": f"Bearer {key}"},
+                data={"model": model, "language": "en", "response_format": "json", "temperature": "0"},
+                files={"file": (file.filename or "audio.webm", data, file.content_type or "audio/webm")},
+            )
+        r.raise_for_status()
+        return {"text": (r.json().get("text") or "").strip()}
+    except httpx.HTTPStatusError as e:
+        logger.warning("STT failed: %s %s", e.response.status_code, e.response.text[:200])
+        if e.response.status_code in (401, 403):
+            raise HTTPException(502, "Speech-to-text API key was rejected - check STT_API_KEY in .env")
+        raise HTTPException(502, "Speech-to-text provider rejected the request")
+    except Exception as e:                      # noqa: BLE001
+        logger.warning("STT error: %s", e)
+        raise HTTPException(502, "Speech-to-text unavailable")
+
+
+_stt_probe = {"t": 0.0, "ok": False}
+
+
+async def _stt_working() -> bool:
+    """True only if STT is configured AND the provider accepts the key (cached 5 min)."""
+    import time
+    cfg = _stt_config()
+    if cfg is None:
+        return False
+    if time.time() - _stt_probe["t"] < 300:
+        return _stt_probe["ok"]
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=8) as c:
+            r = await c.get(f"{cfg[0]}/models", headers={"Authorization": f"Bearer {cfg[1]}"})
+        ok = r.status_code == 200
+    except Exception:
+        ok = False
+    _stt_probe.update(t=time.time(), ok=ok)
+    if not ok:
+        logger.warning("STT key/provider check failed - voice will only work in browsers with built-in speech recognition")
+    return ok
+
+
+_llm_probe = {"t": 0.0, "ok": False}
+
+
+async def _llm_working() -> bool:
+    """True only if the model actually answers (reachable != usable: quota/402 errors show up here). Cached 60s."""
+    import time
+    if time.time() - _llm_probe["t"] < 60:
+        return _llm_probe["ok"]
+    ok = bool(await ai_brain.ollama_up() and await ai_brain.ollama_complete("Reply with ok.", num_predict=8, timeout=20.0))
+    _llm_probe.update(t=time.time(), ok=ok)
+    return ok
+
+
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "ollama": await ai_brain.ollama_up(), "model": ai_brain.OLLAMA_MODEL}
+    return {"ok": True, "ollama": await _llm_working(), "model": ai_brain.OLLAMA_MODEL, "stt": await _stt_working()}
 
 
 @app.get("/api/config")
@@ -432,29 +526,79 @@ class EvalReq(BaseModel):
     answer: str
 
 
-EVAL_SYS = "You grade interview answers. Respond with ONLY a JSON object."
-EVAL_PROMPT = """Question: {q}
-Candidate answer: {a}
-Return ONLY: {{"score": 0-100, "sufficient": true|false, "note": "one short sentence"}}
-"sufficient" is false if the answer is empty, off-topic, or shows the candidate does not know it."""
+EVAL_SYS = "You are a strict, fair technical interviewer who grades answers. Respond with ONLY a JSON object."
+EVAL_PROMPT = """Grade the candidate's answer to the interview question.
+
+Question: {q}
+Candidate answer (spoken, may contain filler words like "uh"/"um" and speech-recognition typos - ignore those): {a}
+
+Score from 0 to 100 on correctness, relevance and depth:
+  0-15   empty, off-topic, or "I don't know"
+  16-35  mostly wrong or almost no relevant content
+  36-55  partly correct but vague, shallow, or missing the key point
+  56-75  correct core idea, limited depth or examples
+  76-90  correct and clear with good detail or an example
+  91-100 complete, precise, well-structured
+Rules: wrong facts lower the score even if the answer is long. Long waffle, repeated phrases or
+keyword lists with no real explanation score under 35. Length alone earns nothing.
+
+Return ONLY JSON: {{"score": <integer 0-100, NOT out of 10>, "sufficient": <true|false>, "note": "<one short sentence>"}}
+"sufficient" is false if the answer is empty, off-topic, wrong, or shows the candidate does not know it."""
+
+
+def _coerce_score(v, sufficient: bool | None) -> int | None:
+    """Turn whatever the model returned (85, 7.5, "85", "85/100", "8/10") into an int 0-100, or None."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        num, den = float(v), None
+    else:
+        m = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:/|out of)\s*(\d+(?:\.\d+)?)", str(v)) or re.search(r"(-?\d+(?:\.\d+)?)", str(v))
+        if not m:
+            return None
+        num = float(m.group(1)); den = float(m.group(2)) if m.lastindex and m.lastindex >= 2 else None
+    if den:
+        num = num / den * 100
+    elif 0 < num <= 10 and sufficient is not False:
+        num *= 10                                  # model answered out of 10 despite the instructions
+    return max(0, min(100, round(num)))
+
+
+def _coerce_bool(v) -> bool | None:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        t = v.strip().lower()
+        if t in ("true", "yes", "y", "1"): return True
+        if t in ("false", "no", "n", "0"): return False
+    return None
 
 
 async def _score_answer(question: str, answer: str) -> dict:
+    """Grade one answer. `graded` is False (and score None) when the AI could not be reached or
+    returned nothing usable - we never invent a score from answer length."""
     ans = (answer or "").strip()
     if len(ans) < 8:
-        return {"score": 0, "sufficient": False, "note": "No substantive answer given."}
-    raw = await ai_brain.ollama_complete(EVAL_PROMPT.format(q=question, a=ans[:1500]),
-                                         system=EVAL_SYS, temperature=0.2, num_predict=160, timeout=60.0)
-    parsed = ai_brain.extract_json(raw or "")
-    if isinstance(parsed, dict) and "sufficient" in parsed:
-        try:
-            score = max(0, min(100, int(parsed.get("score", 0))))
-        except (TypeError, ValueError):
-            score = 50
-        return {"score": score, "sufficient": bool(parsed.get("sufficient")), "note": str(parsed.get("note", "")).strip()[:200]}
-    words = len(ans.split())
-    return {"score": min(90, 30 + words), "sufficient": words >= 12,
-            "note": "Answer recorded." if words >= 12 else "Answer seems brief."}
+        return {"score": 0, "sufficient": False, "graded": True, "note": "No substantive answer given."}
+    for _attempt in range(4):                      # retries cover rate limits (429) and bad JSON
+        if _attempt:
+            await asyncio.sleep(2 * _attempt)      # 2s, 4s, 6s backoff
+        raw = await ai_brain.ollama_complete(EVAL_PROMPT.format(q=question, a=ans[:1500]),
+                                             system=EVAL_SYS, temperature=0.1, num_predict=160, timeout=60.0)
+        parsed = ai_brain.extract_json(raw or "")
+        if not isinstance(parsed, dict):
+            continue
+        suff = _coerce_bool(parsed.get("sufficient"))
+        score = _coerce_score(parsed.get("score"), suff)
+        if score is None:
+            continue
+        if suff is None:
+            suff = score >= 40
+        return {"score": score, "sufficient": suff, "graded": True, "note": str(parsed.get("note", "")).strip()[:200]}
+    logger.warning("Answer could not be graded (AI unavailable or unusable reply)")
+    return {"score": None, "sufficient": None, "graded": False, "note": "Not graded - AI grader unavailable."}
 
 
 @app.post("/api/evaluate-answer")
@@ -531,7 +675,7 @@ async def session_complete(req: CompleteReq, user: dict = Depends(current_user))
     for t in req.transcript:
         if t.get("type", "theory") == "theory" and t.get("score") is None:
             ev = await _score_answer(t.get("question", ""), t.get("answer", ""))
-            t["score"] = ev["score"]
+            t["score"] = ev["score"]            # None when the AI grader was unavailable
             if not t.get("note"):
                 t["note"] = ev.get("note", "")
 

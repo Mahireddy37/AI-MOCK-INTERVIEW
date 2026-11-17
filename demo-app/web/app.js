@@ -56,7 +56,7 @@ function renderStepper(elId, current) {
 
 // ---------- health ----------
 (async function health() {
-  try { const h = await api("/api/health"); $("ollama-dot").className = "status-dot " + (h.ollama ? "ok" : "warn"); $("ollama-chip").title = h.ollama ? "AI ready" : "AI offline"; }
+  try { const h = await api("/api/health"); state.stt = !!h.stt; $("ollama-dot").className = "status-dot " + (h.ollama ? "ok" : "warn"); $("ollama-chip").title = h.ollama ? "AI ready" : "AI offline"; }
   catch { $("ollama-dot").className = "status-dot warn"; $("ollama-chip").title = "AI offline"; }
 })();
 
@@ -522,35 +522,102 @@ function stopSpeaking() {
   $("avatar").classList.remove("speaking");
 }
 
+// Server-side speech-to-text backup: record short standalone audio segments and send each to
+// /api/transcribe. Used whenever the browser's own recognizer is missing, blocked or silent.
+const SEG_MS = 4000;
+function startServerStt(eng, stream) {
+  if (!state.stt || !stream || typeof MediaRecorder === "undefined" || !stream.getAudioTracks().length) return null;
+  const audio = new MediaStream(stream.getAudioTracks());
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((m) => MediaRecorder.isTypeSupported(m)) || "";
+  let stopped = false, rec = null, timer = null;
+  const cycle = () => {
+    if (stopped) return;
+    let chunks = [];
+    eng.segPeak = 0;
+    try { rec = new MediaRecorder(audio, mime ? { mimeType: mime } : undefined); } catch { return; }
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = async () => {
+      const peak = eng.segPeak, blob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" });
+      if (!stopped) cycle();                                    // start the next segment right away
+      if (peak < 8 || eng.decided) return;                      // silent segment → don't bother the server
+      try {
+        const fd = new FormData();
+        fd.append("file", blob, "seg." + (blob.type.includes("mp4") ? "mp4" : blob.type.includes("ogg") ? "ogg" : "webm"));
+        const r = await api("/api/transcribe", { method: "POST", body: fd });
+        const text = (r.text || "").trim();
+        if (text && !eng.decided) {                             // server (Whisper) text is more accurate than the browser's, so it wins
+          eng.srvText = ((eng.srvText || "") + " " + text).trim();
+          if (!eng.started) { eng.started = true; setStatus("Answering… pause when you're done", "answering"); }
+          eng.answer = eng.srvText; eng.lastSpeechAt = Date.now();
+          $("live-caption").textContent = eng.srvText;
+        }
+      } catch (e) {
+        console.warn("[stt] server transcription failed:", e.message);
+        if (!eng.sttWarned) { eng.sttWarned = true; toast("🎤 Server speech-to-text failed: " + e.message); }
+      }
+    };
+    rec.start();
+    timer = setTimeout(() => { try { rec.state === "recording" && rec.stop(); } catch {} }, SEG_MS);
+  };
+  cycle();
+  return () => { stopped = true; clearTimeout(timer); try { rec && rec.state === "recording" && rec.stop(); } catch {} };
+}
+
 function startListening(item) {
   if (state.ended) return;                        // don't start listening after the interview ended
-  if (!SR) return startTypedFallback(item);
+  if (!SR && !state.stt) return startTypedFallback(item);
   $("typed-fallback").classList.add("hidden");
-  const eng = engine = { item, answer: "", finalText: "", started: false, lastSpeechAt: 0, decided: false, startedAt: Date.now(), waveStop: null, loop: null };
+  const eng = engine = { item, answer: "", finalText: "", started: false, lastSpeechAt: 0, decided: false, startedAt: Date.now(), waveStop: null, loop: null, segPeak: 0, srHeard: false, srvText: "", recStop: null };
   setStatus("Listening — start speaking", "listening");
   const stream = proctor.getStream();
-  if (stream) eng.waveStop = proctor.startAudioMeter(stream, (lv) => drawEqualizer(lv));
+  if (stream) eng.waveStop = proctor.startAudioMeter(stream, (lv) => { eng.segPeak = Math.max(eng.segPeak, lv); drawEqualizer(lv); });
   proctor.setSpeaking(true);   // don't flag the candidate's own voice as background noise
+  eng.recStop = startServerStt(eng, stream);
+  if (!SR) { eng.loop = setInterval(() => listenTick(eng), 150); return; }
   try {
     recog = new SR(); recog.lang = "en-US"; recog.interimResults = true; recog.continuous = true;
     recog.onresult = (e) => onSpeech(eng, e);
-    recog.onerror = (ev) => { if (ev.error === "not-allowed" || ev.error === "service-not-allowed") { stopEngine(); startTypedFallback(item); } };
-    recog.onend = () => { if (!eng.decided && engine === eng) { try { recog.start(); } catch {} } };
+    const FATAL = {
+      "not-allowed": "Microphone blocked — allow mic access (lock icon in the address bar) and reload",
+      "service-not-allowed": "Speech service blocked by the browser",
+      "audio-capture": "No microphone found — check your input device",
+      "network": "Speech recognition needs internet (and doesn't work in Brave/Firefox) — use Chrome or Edge",
+      "language-not-supported": "Speech language not supported by this browser",
+    };
+    let restarts = 0, recogDropped = false;
+    // Browser recognizer unusable → keep going on server transcription if available, else typed answer.
+    const dropRecog = (msg) => {
+      if (state.stt && eng.recStop) { recogDropped = true; try { recog.onend = null; recog.abort(); } catch {} return; }
+      stopEngine(); startTypedFallback(item, msg);
+    };
+    recog.onerror = (ev) => {
+      console.warn("[speech] error:", ev.error);
+      if (ev.error === "not-allowed" || ev.error === "audio-capture") { stopEngine(); startTypedFallback(item, FATAL[ev.error]); }
+      else if (FATAL[ev.error]) dropRecog(FATAL[ev.error]);
+    };
+    recog.onend = () => {
+      if (eng.decided || engine !== eng || recogDropped) return;
+      // recognition ended without ever hearing anything several times → rely on server STT or typing
+      if (!eng.started && ++restarts > 6) return dropRecog("Couldn't hear you — type your answer instead");
+      setTimeout(() => { if (!eng.decided && engine === eng && !recogDropped) { try { recog.start(); } catch {} } }, 250);
+    };
+    recog.onstart = () => console.info("[speech] listening");
     recog.start();
-  } catch { return startTypedFallback(item); }
-  eng.loop = setInterval(() => {
-    if (eng.decided) return;
-    const now = Date.now();
-    if (!eng.started) {
-      const left = (NO_ANSWER_MS - (now - eng.startedAt)) / 1000;
-      setCountdown(left, NO_ANSWER_MS / 1000);
-      if (left <= 0) finishAnswer(eng, "");
-    } else {
-      const left = (PAUSE_MS - (now - eng.lastSpeechAt)) / 1000;
-      setCountdown(left, PAUSE_MS / 1000);
-      if (left <= 0) finishAnswer(eng, eng.answer.trim());
-    }
-  }, 150);
+  } catch { if (!state.stt) return startTypedFallback(item); }
+  eng.loop = setInterval(() => listenTick(eng), 150);
+}
+function listenTick(eng) {
+  if (eng.decided) return;
+  const now = Date.now();
+  if (!eng.started) {
+    const left = (NO_ANSWER_MS - (now - eng.startedAt)) / 1000;
+    setCountdown(left, NO_ANSWER_MS / 1000);
+    if (left <= 0) finishAnswer(eng, "");
+  } else {
+    const left = (PAUSE_MS - (now - eng.lastSpeechAt)) / 1000;
+    setCountdown(left, PAUSE_MS / 1000);
+    if (left <= 0) finishAnswer(eng, eng.answer.trim());
+  }
 }
 function onSpeech(eng, e) {
   if (eng.decided) return;
@@ -558,9 +625,10 @@ function onSpeech(eng, e) {
   for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) eng.finalText += r[0].transcript + " "; else interim += r[0].transcript; }
   const combined = (eng.finalText + interim).trim();
   if (combined) {
+    eng.srHeard = true;                         // browser recognizer works → ignore server transcripts
     if (!eng.started) { eng.started = true; setStatus("Answering… pause when you're done", "answering"); }
-    eng.answer = combined; eng.lastSpeechAt = Date.now();
-    $("live-caption").textContent = combined;
+    eng.lastSpeechAt = Date.now();
+    if (!eng.srvText) { eng.answer = combined; $("live-caption").textContent = combined; }   // live preview until server text arrives
   }
 }
 function finishAnswer(eng, text) {
@@ -579,20 +647,21 @@ function scoreInBackground(entry) {
   const ans = (entry.answer || "").trim();
   if (!ans) { entry.score = 0; return; }   // empty → 0, no server call
   api("/api/evaluate-answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: entry.question, answer: ans }) })
-    .then((ev) => { if (entry.score === null) { entry.score = ev.score; entry.note = ev.note; } })
+    .then((ev) => { if (entry.score === null && ev.graded !== false) { entry.score = ev.score; entry.note = ev.note; } })
     .catch(() => {});   // stays null → re-scored at complete
 }
 function stopEngine() {
-  if (engine) { clearInterval(engine.loop); engine.waveStop && engine.waveStop(); engine.decided = true; engine = null; }
+  if (engine) { clearInterval(engine.loop); engine.waveStop && engine.waveStop(); engine.recStop && engine.recStop(); engine.decided = true; engine = null; }
   proctor.setSpeaking(false);
   if (recog) { try { recog.onend = null; recog.onresult = null; recog.stop(); } catch {} recog = null; }
   resetEqualizer();
 }
 
 // typed fallback — only when speech recognition is unavailable or mic is blocked
-function startTypedFallback(item) {
+function startTypedFallback(item, reason) {
   $("typed-fallback").classList.remove("hidden");
-  setStatus("Voice unavailable — type your answer", "");
+  setStatus(reason || (SR ? "Voice unavailable — type your answer" : "This browser has no speech recognition — use Chrome/Edge, or type your answer"), "");
+  if (reason) toast("🎤 " + reason);
   setCountdown(0, 0); $("answer-input").value = ""; $("answer-input").focus();
 }
 $("submit-answer").addEventListener("click", () => {
@@ -723,7 +792,7 @@ function renderReport(r) {
     (codingPct !== null ? vizTile("Coding tests", codingPct + "%", codingPct) : "") +
     `<div class="viz-tile"><div class="label">Integrity</div><div class="value" style="color:${integ.clean ? "var(--primary)" : "var(--amber)"}">${integ.clean ? "Clean" : (integ.flags.length + " flag" + (integ.flags.length > 1 ? "s" : ""))}</div></div>`;
   $("report-qbars").innerHTML = tr.map((t, i) => `<div class="qbar" title="${esc(t.question)}"><div class="fill" style="height:${Math.max(3, t.score ?? 0)}%"></div><div class="n">${i + 1}</div></div>`).join("") || '<div class="muted">No items.</div>';
-  $("report-qa").innerHTML = tr.map((t) => `<div class="qa"><span class="sc">${t.score ?? 0}/100</span><div class="q">${t.type === "coding" ? "💻 " : ""}${esc(t.question)}</div><div class="a">${esc(t.answer || "(no answer)")}</div>${t.note ? `<div class="a" style="color:var(--muted)">↳ ${esc(t.note)}</div>` : ""}</div>`).join("") || '<div class="muted">No answers recorded.</div>';
+  $("report-qa").innerHTML = tr.map((t) => `<div class="qa"><span class="sc">${t.score == null ? "not graded" : t.score + "/100"}</span><div class="q">${t.type === "coding" ? "💻 " : ""}${esc(t.question)}</div><div class="a">${esc(t.answer || "(no answer)")}</div>${t.note ? `<div class="a" style="color:var(--muted)">↳ ${esc(t.note)}</div>` : ""}</div>`).join("") || '<div class="muted">No answers recorded.</div>';
   $("report-qa").classList.add("hidden"); $("toggle-qa").textContent = "View questions & answers";
 }
 function vizTile(label, value, pct, good) {
