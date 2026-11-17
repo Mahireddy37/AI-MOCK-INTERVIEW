@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ArrowRight,
   FileSearch,
   FileText,
@@ -16,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "@/api/client";
+import { getHomeHandler } from "@/host";
 import type { SessionSummary } from "@/types/session";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -58,6 +60,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
+  const goHome = getHomeHandler();   // supplied by the host page; no button when running standalone
 
   const load = async () => {
     setLoading(true);
@@ -114,6 +117,12 @@ export default function DashboardPage() {
             <FileText size={16} />
           </span>
           ATS Resume Tailor
+          {goHome && (
+            <button type="button" onClick={goHome} className="btn-secondary ml-auto">
+              <ArrowLeft size={14} />
+              Home
+            </button>
+          )}
         </div>
       </header>
 

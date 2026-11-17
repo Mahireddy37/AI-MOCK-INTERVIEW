@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import App from "./App";
 import { configureApi } from "./api/client";
+import { configureHost } from "./host";
 import styles from "./index.css?inline";
 
 export interface ResumeBuilderOptions {
@@ -18,6 +19,8 @@ export interface ResumeBuilderOptions {
   apiBase: string;
   /** Returns the host's current auth token, so login/session is shared. */
   getToken: () => string | null;
+  /** Called when the user presses "Home" on the Resume Builder's start page. */
+  onHome?: () => void;
 }
 
 export interface ResumeBuilderHandle {
@@ -26,6 +29,7 @@ export interface ResumeBuilderHandle {
 
 export function mountResumeBuilder(host: HTMLElement, options: ResumeBuilderOptions): ResumeBuilderHandle {
   configureApi({ baseUrl: options.apiBase, getToken: options.getToken });
+  configureHost({ onHome: options.onHome });
 
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
   shadow.replaceChildren();

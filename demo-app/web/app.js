@@ -148,7 +148,11 @@ async function openResumeBuilder() {
     const cfg = await api("/api/config");
     const mod = await import(`/resume/resume-module.js?v=${cfg.resume_module_version}`);
     const rbBase = cfg.resume_api_base.startsWith("/") ? API_BASE + cfg.resume_api_base : cfg.resume_api_base;
-    resumeBuilder = mod.mountResumeBuilder(host, { apiBase: rbBase, getToken: () => state.token });
+    resumeBuilder = mod.mountResumeBuilder(host, {
+      apiBase: rbBase,
+      getToken: () => state.token,
+      onHome: () => { location.hash = "#/home"; show("view-home"); },   // "Home" on the Resume Builder start page
+    });
   } catch (e) {
     console.error("Resume Builder failed to load", e);
     host.textContent = "Could not load the Resume Builder (" + e.message + "). Refresh the page and try again.";
