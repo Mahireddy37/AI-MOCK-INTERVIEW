@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import Stepper from "@/components/layout/Stepper";
-import { getHomeHandler } from "@/host";
 import { useSessionStore, type Step } from "@/store/sessionStore";
 
 interface AppShellProps {
@@ -16,7 +15,6 @@ interface AppShellProps {
 export default function AppShell({ children }: AppShellProps) {
   const { step } = useParams();
   const { loading, error, clearError } = useSessionStore();
-  const goHome = getHomeHandler();   // supplied by the host page; no Home button when running standalone
 
   return (
     <div className="relative min-h-[70vh] overflow-hidden rounded-2xl bg-slate-50">
@@ -24,18 +22,10 @@ export default function AppShell({ children }: AppShellProps) {
 
       <header className="relative z-10 flex flex-col-reverse items-center gap-3 px-4 py-6 sm:flex-row sm:justify-center">
         <Stepper currentStep={(step as Step) || "job"} />
-        <div className="flex items-center gap-2 self-end sm:absolute sm:right-4 sm:top-5">
-          {goHome && (
-            <button type="button" onClick={goHome} className="btn-secondary">
-              <ArrowLeft size={14} />
-              Home
-            </button>
-          )}
-          <Link to="/" className="btn-secondary">
-            <ArrowLeft size={14} />
-            Dashboard
-          </Link>
-        </div>
+        <Link to="/" className="btn-secondary self-end sm:absolute sm:right-4 sm:top-5">
+          <ArrowLeft size={14} />
+          Dashboard
+        </Link>
       </header>
 
       {loading && (
