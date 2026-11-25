@@ -393,7 +393,8 @@ $("resume-skip").addEventListener("click", () => { loadHistory(); show("view-das
 async function loadHistory() {
   const el = $("history");
   try {
-    const { sessions } = await api("/api/sessions");
+    const all = (await api("/api/sessions")).sessions;
+    const sessions = all.filter((s) => !pendingDeletes.has(String(s.id)));   // hide attempts inside their Undo window
     if (!sessions.length) { el.innerHTML = '<div class="muted">No attempts yet.</div>'; return; }
     el.innerHTML = `<table><thead><tr><th>When</th><th>Type</th><th>Status</th><th>Score</th><th></th></tr></thead><tbody>${
       sessions.map((s) => `<tr><td>${s.started_at ? new Date(s.started_at).toLocaleString() : "—"}</td>
@@ -406,12 +407,44 @@ async function loadHistory() {
     el.querySelectorAll("button[data-del]").forEach((b) => b.addEventListener("click", () => deleteAttempt(b.dataset.del, b)));
   } catch { el.innerHTML = '<div class="muted">Could not load history.</div>'; }
 }
-async function deleteAttempt(sid, btn) {
-  if (!confirm("Delete this attempt and its report permanently? This cannot be undone.")) return;
-  btn.disabled = true;
-  try { await api(`/api/session/${sid}`, { method: "DELETE" }); toast("Attempt deleted"); loadHistory(); }
-  catch (e) { btn.disabled = false; toast("Could not delete: " + e.message); }
+// Delete with a 5-second Undo: the row is hidden at once and the real DELETE is only sent when the window closes,
+// so Undo is a genuine undo (nothing has touched the database yet). If the tab is closed inside the window,
+// pagehide sends the delete (keepalive) so a "deleted" attempt never comes back.
+const UNDO_MS = 5000;
+const pendingDeletes = new Map();   // session id -> { timer, row }
+function toastUndo(msg, onUndo, ms) {
+  const t = $("toast");
+  t.textContent = "";
+  const span = document.createElement("span"); span.textContent = msg;
+  const b = document.createElement("button"); b.type = "button"; b.className = "toast-undo"; b.textContent = "Undo";
+  b.addEventListener("click", () => { clearTimeout(toast._t); t.classList.remove("show"); onUndo(); });
+  t.append(span, b); t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms);
 }
+async function finalizeDelete(sid) {
+  const p = pendingDeletes.get(sid); if (!p) return;
+  pendingDeletes.delete(sid);
+  try { await api(`/api/session/${sid}`, { method: "DELETE" }); }
+  catch (e) { if (p.row) p.row.style.display = ""; toast("Could not delete: " + e.message); loadHistory(); }
+}
+function deleteAttempt(sid, btn) {
+  if (pendingDeletes.has(sid)) return;
+  const row = btn.closest("tr"); if (row) row.style.display = "none";
+  pendingDeletes.set(sid, { row, timer: setTimeout(() => finalizeDelete(sid), UNDO_MS) });
+  toastUndo("Deleted successfully", () => {
+    const p = pendingDeletes.get(sid); if (!p) return;
+    clearTimeout(p.timer); pendingDeletes.delete(sid);
+    if (p.row) p.row.style.display = "";
+    loadHistory();
+  }, UNDO_MS);
+}
+window.addEventListener("pagehide", () => {
+  for (const [sid, p] of pendingDeletes) {
+    clearTimeout(p.timer);
+    try { fetch(`${API_BASE}/api/session/${sid}`, { method: "DELETE", headers: authHeaders(), keepalive: true }); } catch {}
+  }
+  pendingDeletes.clear();
+});
 async function openPastReport(sid) {
   try {
     const d = await api(`/api/session/${sid}`);
