@@ -709,22 +709,23 @@ async def evaluate_answer(req: EvalReq, user: dict = Depends(current_user)):
 def _pad_unattempted(transcript: list, plan: list) -> list:
     """List every planned item in the report; ones never answered score 0.
     Matches by question text so it is safe to call on an already-padded transcript."""
-    seen = {(t.get("question") or "").strip() for t in transcript}
     out = list(transcript)
+    # Positional: the first N theory / coding items of the plan were reached; every later one is unattempted.
     theory_done = sum(1 for t in transcript if t.get("type", "theory") != "coding")
-    coding_done = any(t.get("type") == "coding" for t in transcript)
-    ti = 0
+    coding_done = sum(1 for t in transcript if t.get("type") == "coding")
+    ti = ci = 0
     for item in plan or []:
-        if item.get("type") == "theory":
+        if item.get("type") == "coding":
+            ci += 1
+            if ci > coding_done:
+                title = (item.get("title") or (item.get("problem") or {}).get("title") or "").strip()
+                out.append({"type": "coding", "question": f"Coding: {title}" if title else f"Coding problem {ci}",
+                            "answer": "(no answer)", "score": 0, "note": "Not attempted - interview ended early"})
+        else:
             ti += 1
-            if ti > theory_done and (item.get("question") or "").strip() not in seen:
+            if ti > theory_done:
                 out.append({"type": "theory", "question": item.get("question", ""), "answer": "(no answer)",
                             "score": 0, "note": "Not attempted - interview ended early"})
-        elif not coding_done:
-            title = (item.get("title") or (item.get("problem") or {}).get("title") or "").strip()
-            out.append({"type": "coding", "question": f"Coding: {title}" if title else "Coding problem",
-                        "answer": "(no answer)", "score": 0, "note": "Not attempted - interview ended early"})
-            coding_done = True
     return out
 
 class CompleteReq(BaseModel):
@@ -738,6 +739,8 @@ REPORT_SYS = "You write concise, constructive interview reports. Respond with ON
 REPORT_PROMPT = """Write a short interview report from this transcript.
 Return ONLY: {{"summary": "2-3 sentences", "strengths": ["...","..."],
   "improvements": ["...","..."], "verdict": "one short recommendation line"}}
+The overall score is {avg}/100: the average over ALL {total} items, where {skipped} item(s) were not attempted and scored 0.
+If you mention a score, use exactly {avg}/100 (never a single item's score), and mention the unattempted items.
 Transcript (question / answer / score):
 {lines}"""
 
@@ -806,7 +809,8 @@ async def session_complete(req: CompleteReq, user: dict = Depends(current_user))
 
     lines = "\n".join(f"- Q: {t.get('question','')}\n  A: {t.get('answer','') or '(no answer)'} [score {t.get('score',0)}]"
                       for t in req.transcript) or "(no questions answered)"
-    raw = await ai_brain.ollama_complete(REPORT_PROMPT.format(lines=lines[:4500]),
+    skipped = sum(1 for t in req.transcript if not (t.get("answer") or "").strip() or t.get("answer") == "(no answer)")
+    raw = await ai_brain.ollama_complete(REPORT_PROMPT.format(lines=lines[:4500], avg=avg, total=len(req.transcript), skipped=skipped),
                                          system=REPORT_SYS, temperature=0.4, num_predict=700, timeout=90.0)
     parsed = ai_brain.extract_json(raw or "")
     if isinstance(parsed, dict) and parsed.get("summary"):

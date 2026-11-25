@@ -83,6 +83,24 @@ def build_pdf(report: dict, candidate: str, mode: str) -> bytes:
         story.append(Paragraph(f"{cr.get('title','Problem')}: {cr.get('status','')} — "
                                f"{cr.get('passed',0)}/{cr.get('total',0)} tests passed.", body))
 
+    tr = report.get("transcript", []) or []
+    if tr:
+        from reportlab.graphics.shapes import Drawing, Rect, String
+        story.append(Paragraph("Per-question scores", h2))
+        row_h, label_w, bar_w = 15, 22, 120 * mm
+        dr = Drawing(170 * mm, len(tr) * row_h + 4)
+        for i, t in enumerate(tr):
+            sc = t.get("score")
+            val = max(0, min(100, int(sc))) if isinstance(sc, (int, float)) else 0
+            y = (len(tr) - 1 - i) * row_h + 3
+            dr.add(String(0, y + 2, f"Q{i + 1}", fontSize=8.5, fillColor=colors.HexColor(MUTED)))
+            dr.add(Rect(label_w, y, bar_w, 9, fillColor=colors.HexColor("#eef1f0"), strokeColor=None))
+            if val:
+                dr.add(Rect(label_w, y, bar_w * val / 100, 9, fillColor=colors.HexColor(GREEN), strokeColor=None))
+            dr.add(String(label_w + bar_w + 6, y + 1, f"{val}/100" if isinstance(sc, (int, float)) else "-",
+                          fontSize=8.5, fillColor=colors.HexColor(DARK)))
+        story.append(dr)
+
     story.append(Paragraph("Questions &amp; answers", h2))
     rows = [["#", "Question", "Answer", "Score"]]
     for i, t in enumerate(report.get("transcript", []), 1):
@@ -159,8 +177,16 @@ def build_docx(report: dict, candidate: str, mode: str) -> bytes:
         section("Coding result")
         d.add_paragraph(f"{cr.get('title','Problem')}: {cr.get('status','')} — {cr.get('passed',0)}/{cr.get('total',0)} tests passed.")
 
+    tr = report.get("transcript", []) or []
+    if tr:
+        section("Per-question scores")
+        for i, t in enumerate(tr, 1):
+            sc = t.get("score")
+            val = max(0, min(100, int(sc))) if isinstance(sc, (int, float)) else 0
+            d.add_paragraph(f"Q{i}  {'█' * round(val / 5)}{'░' * (20 - round(val / 5))}  "
+                            f"{str(val) + '/100' if isinstance(sc, (int, float)) else '-'}")
+
     section("Questions & answers")
-    tr = report.get("transcript", [])
     table = d.add_table(rows=1, cols=4); table.style = "Light Grid Accent 1"
     hdr = table.rows[0].cells
     hdr[0].text, hdr[1].text, hdr[2].text, hdr[3].text = "#", "Question", "Answer", "Score"

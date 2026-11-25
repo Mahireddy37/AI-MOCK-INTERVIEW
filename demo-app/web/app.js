@@ -41,7 +41,9 @@ function show(id) {
   views.forEach((v) => v.classList.toggle("active", v.id === id));
   document.querySelector(".app-shell")?.classList.toggle("wide", id !== "view-room");   // every page fills the screen, except the interview room (left exactly as it was)
   window.scrollTo({ top: 0, behavior: "smooth" });
-  const hash = ROUTE_OF[id];
+  // A report has its own history entry (#/report/<session id>), so browser Back goes to the page before it
+  // and Forward returns to it, instead of the report sitting under the previous page's URL.
+  const hash = id === "view-report" ? (state.sessionId ? `#/report/${state.sessionId}` : null) : ROUTE_OF[id];
   const alreadyThere = id === "view-resume-builder" ? isBuilderHash(location.hash) : location.hash === hash;
   if (hash && state.user && !alreadyThere) {
     // replace (not push) on the first page after load, and when leaving the one-off upload/review step,
@@ -152,6 +154,8 @@ function afterLogin(hasResume) {
 function restoreRoute() {
   const h = location.hash, saved = readSetup();           // read BEFORE any show(), which rewrites it
   if (isBuilderHash(h)) { openResumeBuilder(); return; }
+  const rm = /^#\/report\/(\d+)$/.exec(h);
+  if (rm) { lastNavHash = h; openPastReport(rm[1]); return; }   // refresh on a report page: reopen that report
   if (saved && state.hasResume && (saved.view === "view-devicecheck" || saved.view === "view-calibration")) {
     state.flow = saved.flow || "interview"; state.coding = !!saved.coding;
     if (saved.view === "view-devicecheck") { renderStepper("stepper-device", 3); show("view-devicecheck"); startDeviceCheck(); }
@@ -234,6 +238,12 @@ window.addEventListener("popstate", () => {
       if (cur !== "view-resume-builder") show("view-resume-builder");
       resumeBuilder.navigate(builderPathFromHash(location.hash));
     } else openResumeBuilder();
+    return;
+  }
+  const rm = /^#\/report\/(\d+)$/.exec(location.hash);   // Back/Forward onto a report entry: (re)load that report
+  if (rm) {
+    lastNavHash = location.hash;
+    if (cur !== "view-report" || String(state.sessionId) !== rm[1]) openPastReport(rm[1]);
     return;
   }
   const target = VIEW_OF[location.hash];
@@ -409,7 +419,13 @@ async function openPastReport(sid) {
     state.codingResult = (d.report && d.report.coding_result) || null;
     renderReport(d.report || { score: d.score, transcript: d.transcript });
     show("view-report");
-  } catch (e) { toast("Could not open report: " + e.message); }
+  } catch (e) {
+    toast("Could not open report: " + e.message);
+    if (document.querySelector(".view.active")?.id !== "view-report") {   // arrived via URL/Back with nothing to show → Dashboard
+      history.replaceState(null, "", "#/dashboard"); lastNavHash = "#/dashboard";
+      loadHistory(); show("view-dashboard");
+    }
+  }
 }
 $("new-resume-btn").addEventListener("click", () => { $("resume-msg").textContent = ""; renderStepper("stepper-resume", 0); show("view-resume"); });
 $("go-interview").addEventListener("click", () => { state.flow = "interview"; renderStepper("stepper-type", 1); show("view-type"); });
@@ -1086,15 +1102,15 @@ async function endInterview() {
 // When the interview ends early, list every planned item in the report; unattempted ones score 0.
 function padTranscriptWithUnattempted() {
   const plan = state.plan || [];
-  const done = (t) => t.type === "coding" ? 1 : 0;
-  const theoryDone = state.transcript.filter((t) => !done(t)).length;
-  const codingDone = state.transcript.some(done);
-  let ti = 0;
+  // Positional: the first N theory / coding items of the plan were reached; every later one is unattempted (score 0).
+  const theoryDone = state.transcript.filter((t) => t.type !== "coding").length;
+  const codingDone = state.transcript.filter((t) => t.type === "coding").length;
+  let ti = 0, ci = 0;
   for (const item of plan) {
-    if (item.type === "theory") {
-      if (ti++ >= theoryDone) state.transcript.push({ type: "theory", question: item.question, answer: "(no answer)", score: 0, note: "Not attempted — interview ended early" });
-    } else if (!codingDone) {
-      state.transcript.push({ type: "coding", question: item.title ? `Coding: ${item.title}` : "Coding problem", answer: "(no answer)", score: 0, note: "Not attempted — interview ended early" });
+    if (item.type === "coding") {
+      if (ci++ >= codingDone) state.transcript.push({ type: "coding", question: item.title ? `Coding: ${item.title}` : `Coding problem ${ci}`, answer: "(no answer)", score: 0, note: "Not attempted — interview ended early" });
+    } else if (ti++ >= theoryDone) {
+      state.transcript.push({ type: "theory", question: item.question, answer: "(no answer)", score: 0, note: "Not attempted — interview ended early" });
     }
   }
 }
