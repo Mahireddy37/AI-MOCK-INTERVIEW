@@ -16,7 +16,7 @@ import random
 import re
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -81,6 +81,17 @@ async def current_user(authorization: str | None = Header(None)) -> dict:
 #   Groq:   STT_BASE_URL=https://api.groq.com/openai/v1  STT_API_KEY=gsk_...  STT_MODEL=whisper-large-v3-turbo
 #   OpenAI: STT_API_KEY=sk-...   (base URL and model default to OpenAI / whisper-1)
 # Unset STT_* falls back to LLM_* (if LLM_BASE_URL is Groq) or OPENAI_API_KEY.
+def _deepgram_config() -> tuple[str, str, str] | None:
+    """(api_key, model, language) when STT_PROVIDER=deepgram and DEEPGRAM_API_KEY is set, else None."""
+    if os.environ.get("STT_PROVIDER", "").strip().lower() != "deepgram":
+        return None
+    key = os.environ.get("DEEPGRAM_API_KEY", "").strip()
+    if not key:
+        return None
+    return (key, os.environ.get("DEEPGRAM_MODEL", "").strip() or "nova-3",
+            os.environ.get("DEEPGRAM_LANGUAGE", "").strip() or "en-IN")
+
+
 def _stt_config() -> tuple[str, str, str] | None:
     base = os.environ.get("STT_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STT_API_KEY", "").strip()
@@ -100,28 +111,96 @@ def _stt_config() -> tuple[str, str, str] | None:
     return base, key, model
 
 
+# Whisper invents stock phrases on silence / room noise ("Thank you.", "Thanks for watching").
+_STT_HALLUCINATIONS = {"thank you", "thanks", "thank you very much", "thanks for watching", "thank you for watching",
+                       "you", "bye", "bye bye", "okay", "ok", "yeah", "so", "uh", "um", "hmm"}
+
+def _clean_transcript(js: dict) -> str:
+    """Drop segments Whisper itself flags as probably-not-speech, then drop stock hallucinated phrases."""
+    segs = js.get("segments")
+    if isinstance(segs, list) and segs:
+        keep = [str(sg.get("text", "")).strip() for sg in segs
+                if float(sg.get("no_speech_prob", 0) or 0) < 0.5 and float(sg.get("avg_logprob", 0) or 0) > -1.0]
+        text = " ".join(t for t in keep if t).strip()
+    else:
+        text = (js.get("text") or "").strip()
+    norm = "".join(ch for ch in text.lower() if ch.isalnum() or ch == " ").strip()
+    if norm in _STT_HALLUCINATIONS or len(norm) < 2:
+        return ""
+    return text
+
+
+_STT_BASE_PROMPT = ("Technical job interview with an Indian-English speaker about internships, projects, software engineering. "
+                    "Terms: HTTP, HTTPS, REST API, Flask, Django, FastAPI, Python, Java, JavaScript, React, Node.js, SQL, "
+                    "Docker, AWS, Git, GitHub, JSON, machine learning, deep learning, supervised, unsupervised, "
+                    "data structures, algorithms, internship, B.Tech, college.")
+
+
+def _whisper_prompt(context: str, previous: str) -> str:
+    """Whisper uses the prompt as vocabulary/style hints (only the last ~224 tokens count, so the most useful text goes last)."""
+    ctx = " ".join((context or "").split())[:500]
+    prev = " ".join((previous or "").split())[-200:]
+    return " ".join(p for p in (_STT_BASE_PROMPT, ctx, prev) if p)
+
+
+_TERM_FIXES = [(re.compile(p, re.I), r) for p, r in (
+    (r"\bh\.?d\.?\s*t\.?v\.?\b", "HTTP"), (r"\bhttp\s+s\b", "HTTPS"), (r"\bjay\s*son\b", "JSON"),
+    (r"\bsequel\b", "SQL"), (r"\bnode\s*js\b", "Node.js"), (r"\breact\s*js\b", "React.js"),
+)]
+
+
+def _fix_terms(text: str) -> str:
+    for rx, rep in _TERM_FIXES:
+        text = rx.sub(rep, text)
+    return text
+
+
 @app.post("/api/transcribe")
-async def transcribe(file: UploadFile = File(...), user: dict = Depends(current_user)):
+async def transcribe(file: UploadFile = File(...), context: str = Form(""), previous: str = Form(""), user: dict = Depends(current_user)):
+    dg = _deepgram_config()
     cfg = _stt_config()
-    if cfg is None:
+    if dg is None and cfg is None:
         raise HTTPException(503, "Server speech-to-text is not configured")
-    base, key, model = cfg
     data = await file.read()
     if len(data) < 1500:                       # too short to contain speech
         return {"text": ""}
     if len(data) > 8 * 1024 * 1024:
         raise HTTPException(413, "Audio segment too large")
     import httpx
+    if dg is not None:
+        dg_key, dg_model, dg_lang = dg
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.post(
+                    "https://api.deepgram.com/v1/listen",
+                    params={"model": dg_model, "language": dg_lang, "smart_format": "true", "punctuate": "true"},
+                    headers={"Authorization": f"Token {dg_key}",
+                             "Content-Type": file.content_type or "audio/webm"},
+                    content=data,
+                )
+            r.raise_for_status()
+            alt = r.json()["results"]["channels"][0]["alternatives"][0]
+            return {"text": (alt.get("transcript") or "").strip()}
+        except httpx.HTTPStatusError as e:
+            logger.warning("Deepgram STT failed: %s %s", e.response.status_code, e.response.text[:200])
+            if e.response.status_code in (401, 403):
+                raise HTTPException(502, "Speech-to-text API key was rejected - check DEEPGRAM_API_KEY in .env")
+            raise HTTPException(502, "Speech-to-text provider rejected the request")
+        except Exception as e:                  # noqa: BLE001
+            logger.warning("Deepgram STT error: %s", e)
+            raise HTTPException(502, "Speech-to-text unavailable")
+    base, key, model = cfg
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.post(
                 f"{base}/audio/transcriptions",
                 headers={"Authorization": f"Bearer {key}"},
-                data={"model": model, "language": "en", "response_format": "json", "temperature": "0"},
+                data={"model": model, "language": "en", "response_format": "verbose_json", "temperature": "0",
+                      "prompt": _whisper_prompt(context, previous)},
                 files={"file": (file.filename or "audio.webm", data, file.content_type or "audio/webm")},
             )
         r.raise_for_status()
-        return {"text": (r.json().get("text") or "").strip()}
+        return {"text": _fix_terms(_clean_transcript(r.json()))}
     except httpx.HTTPStatusError as e:
         logger.warning("STT failed: %s %s", e.response.status_code, e.response.text[:200])
         if e.response.status_code in (401, 403):
@@ -138,15 +217,19 @@ _stt_probe = {"t": 0.0, "ok": False}
 async def _stt_working() -> bool:
     """True only if STT is configured AND the provider accepts the key (cached 5 min)."""
     import time
+    dg = _deepgram_config()
     cfg = _stt_config()
-    if cfg is None:
+    if dg is None and cfg is None:
         return False
     if time.time() - _stt_probe["t"] < 300:
         return _stt_probe["ok"]
     import httpx
     try:
         async with httpx.AsyncClient(timeout=8) as c:
-            r = await c.get(f"{cfg[0]}/models", headers={"Authorization": f"Bearer {cfg[1]}"})
+            if dg is not None:
+                r = await c.get("https://api.deepgram.com/v1/auth/token", headers={"Authorization": f"Token {dg[0]}"})
+            else:
+                r = await c.get(f"{cfg[0]}/models", headers={"Authorization": f"Bearer {cfg[1]}"})
         ok = r.status_code == 200
     except Exception:
         ok = False
@@ -159,19 +242,31 @@ async def _stt_working() -> bool:
 _llm_probe = {"t": 0.0, "ok": False}
 
 
-async def _llm_working() -> bool:
-    """True only if the model actually answers (reachable != usable: quota/402 errors show up here). Cached 60s."""
+async def _llm_working(force: bool = False) -> bool:
+    """True only if the model actually answers (reachable != usable: quota/402 errors show up here). Cached 60s;
+    force=True bypasses the cache (used by the pre-interview check so a stale 'ok' can never grant access)."""
     import time
-    if time.time() - _llm_probe["t"] < 60:
+    if not force and time.time() - _llm_probe["t"] < 60:
         return _llm_probe["ok"]
     ok = bool(await ai_brain.ollama_up() and await ai_brain.ollama_complete("Reply with ok.", num_predict=8, timeout=20.0))
     _llm_probe.update(t=time.time(), ok=ok)
     return ok
 
 
+def _llm_reason() -> str:
+    """Human-readable reason shown when the AI service check fails."""
+    if ai_brain.LLM_BASE_URL and not ai_brain.LLM_API_KEY:
+        return "The AI API key is missing. Set LLM_API_KEY in demo-app/.env and restart the server."
+    if ai_brain.LLM_BASE_URL:
+        return "The AI API key was not accepted (or the AI service is unreachable). Check LLM_API_KEY / LLM_BASE_URL in demo-app/.env."
+    return "The AI model is not responding. Make sure Ollama is running."
+
+
 @app.get("/api/health")
-async def health():
-    return {"ok": True, "ollama": await _llm_working(), "model": ai_brain.OLLAMA_MODEL, "stt": await _stt_working()}
+async def health(fresh: bool = False):
+    llm_ok = await _llm_working(force=fresh)
+    return {"ok": True, "ollama": llm_ok, "llm_reason": None if llm_ok else _llm_reason(),
+            "model": ai_brain.OLLAMA_MODEL, "stt": await _stt_working()}
 
 
 @app.get("/api/config")
@@ -462,6 +557,10 @@ async def _resolve_coding_item(sess: dict, item_index: int) -> dict:
 async def session_start(req: SessionStartReq, user: dict = Depends(current_user)):
     if req.mode not in ("interview", "assignment"):
         raise HTTPException(400, "mode must be 'interview' or 'assignment'")
+    # Server-side gate: the interview can never start unless the AI API key is currently accepted,
+    # regardless of what the client UI does (direct calls / stale pages can't bypass it).
+    if not await _llm_working(force=True):
+        raise HTTPException(503, _llm_reason())
     resume = await db.get_latest_resume(user["id"])
     extraction = (resume or {}).get("extraction") or {}
     # self-heal: an old resume row (uploaded before question banks existed) has
@@ -607,6 +706,27 @@ async def evaluate_answer(req: EvalReq, user: dict = Depends(current_user)):
 
 
 # ---------------- complete + report ----------------
+def _pad_unattempted(transcript: list, plan: list) -> list:
+    """List every planned item in the report; ones never answered score 0.
+    Matches by question text so it is safe to call on an already-padded transcript."""
+    seen = {(t.get("question") or "").strip() for t in transcript}
+    out = list(transcript)
+    theory_done = sum(1 for t in transcript if t.get("type", "theory") != "coding")
+    coding_done = any(t.get("type") == "coding" for t in transcript)
+    ti = 0
+    for item in plan or []:
+        if item.get("type") == "theory":
+            ti += 1
+            if ti > theory_done and (item.get("question") or "").strip() not in seen:
+                out.append({"type": "theory", "question": item.get("question", ""), "answer": "(no answer)",
+                            "score": 0, "note": "Not attempted - interview ended early"})
+        elif not coding_done:
+            title = (item.get("title") or (item.get("problem") or {}).get("title") or "").strip()
+            out.append({"type": "coding", "question": f"Coding: {title}" if title else "Coding problem",
+                        "answer": "(no answer)", "score": 0, "note": "Not attempted - interview ended early"})
+            coding_done = True
+    return out
+
 class CompleteReq(BaseModel):
     session_id: int
     transcript: list[dict] = []      # [{type, question, answer, score, note}]
@@ -663,6 +783,8 @@ async def session_complete(req: CompleteReq, user: dict = Depends(current_user))
     sess = await db.get_session_for_user(req.session_id, user["id"])
     if not sess:
         raise HTTPException(404, "Session not found")
+
+    req.transcript = _pad_unattempted(req.transcript, sess.get("plan") or [])
 
     # NOTE: the background coding-bank job is NOT cancelled here — it must run until
     # all 8 problems exist. It runs at low priority, so this report's LLM calls (high
@@ -727,8 +849,12 @@ async def session_detail(session_id: int, user: dict = Depends(current_user)):
     sess = await db.get_session_for_user(session_id, user["id"])
     if not sess:
         raise HTTPException(404, "Session not found")
+    transcript = _pad_unattempted(sess.get("transcript") or [], sess.get("plan") or [])
+    report = sess.get("report")
+    if isinstance(report, dict):
+        report = {**report, "transcript": transcript}
     return {"id": sess["id"], "mode": sess["mode"], "coding": sess["coding"], "score": sess["score"],
-            "report": sess.get("report"), "transcript": sess.get("transcript")}
+            "report": report, "transcript": transcript}
 
 
 @app.get("/api/session/{session_id}/export")

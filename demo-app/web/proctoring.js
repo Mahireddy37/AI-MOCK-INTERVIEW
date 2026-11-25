@@ -13,6 +13,7 @@ let speaking = false;
 
 // ---- camera / mic ----
 export async function startCamera(videoEl) {
+  stopCamera();                       // always release any previous stream/analyser: every start is a fresh acquisition
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
     if (videoEl) { videoEl.srcObject = stream; await videoEl.play().catch(() => {}); }
@@ -24,6 +25,27 @@ export async function startCamera(videoEl) {
 export function getStream() { return stream; }
 export function stopCamera() {
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  teardownAudio();
+}
+// Is each requested device currently delivering? (live track, enabled, not muted by hardware/OS)
+export function deviceStatus() {
+  const ok = (t) => !!t && t.readyState === "live" && t.enabled && !t.muted;
+  return { video: !!stream && ok(stream.getVideoTracks()[0]), audio: !!stream && ok(stream.getAudioTracks()[0]) };
+}
+// Call fn when any track ends (device unplugged / permission revoked) or the OS mutes it.
+export function watchDevices(fn) {
+  if (!stream) return () => {};
+  const tracks = stream.getTracks();
+  tracks.forEach((t) => { t.addEventListener("ended", fn); t.addEventListener("mute", fn); });
+  return () => tracks.forEach((t) => { t.removeEventListener("ended", fn); t.removeEventListener("mute", fn); });
+}
+// After a failed combined request, find out WHICH device is the problem (camera vs mic) and why.
+export async function probeDevices() {
+  const tryOne = async (c) => {
+    try { (await navigator.mediaDevices.getUserMedia(c)).getTracks().forEach((t) => t.stop()); return null; }
+    catch (e) { return e.name || String(e); }
+  };
+  return { cam: await tryOne({ video: true }), mic: await tryOne({ audio: true }) };
 }
 export function setSpeaking(v) { speaking = !!v; }
 
@@ -87,9 +109,17 @@ const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
 
 // ---- audio: level meter + noise floor + background/second-voice flag ----
 let audioCtx = null, analyser = null, audioData = null, audioSrc = null;
+function teardownAudio() {
+  // The analyser is bound to ONE MediaStream. Keeping it after the stream is stopped made the next
+  // interview read a dead source (0 level / stale noise result), so drop and close it with the stream.
+  try { audioSrc && audioSrc.disconnect(); } catch {}
+  try { audioCtx && audioCtx.state !== "closed" && audioCtx.close(); } catch {}
+  audioCtx = analyser = audioData = audioSrc = null;
+}
 function ensureAnalyser(s) {
   if (analyser) return;
   audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume && audioCtx.resume().catch(() => {});
   audioSrc = audioCtx.createMediaStreamSource(s);
   analyser = audioCtx.createAnalyser(); analyser.fftSize = 512;
   audioSrc.connect(analyser);
@@ -113,12 +143,40 @@ function speechLevel() {
   for (let i = lo; i <= hi; i++) { sum += audioData[i]; n++; }
   return n ? sum / n : 0;      // 0..255 average magnitude in the speech band
 }
+// ORIGINAL meter — also used by the live interview (answer equalizer / silence detection). Do not change.
 export function startAudioMeter(s, onLevel) {
   ensureAnalyser(s);
   let raf;
   const loop = () => { onLevel && onLevel(level()); raf = requestAnimationFrame(loop); };
   loop();
   return () => cancelAnimationFrame(raf);
+}
+// Pre-interview (device check) meter ONLY: time-domain RMS (reacts instantly to speech, unlike the averaged
+// spectrum), boosted and smoothed (fast attack, slow release) so the bar visibly bounces with your voice.
+export function startSetupMeter(s, onLevel) {
+  ensureAnalyser(s);
+  const buf = new Uint8Array(analyser.fftSize);
+  let raf, smooth = 0;
+  const loop = () => {
+    let v = 0;
+    if (analyser) {
+      analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) { const d = (buf[i] - 128) / 128; sum += d * d; }
+      v = Math.min(100, Math.sqrt(sum / buf.length) * 450);
+    }
+    smooth = v > smooth ? v : smooth * 0.88;
+    onLevel && onLevel(smooth);
+    raf = requestAnimationFrame(loop);
+  };
+  loop();
+  return () => cancelAnimationFrame(raf);
+}
+// True only if the audio graph is actually running (not suspended by autoplay policy after a refresh).
+export async function audioRunning(s) {
+  ensureAnalyser(s);
+  if (audioCtx.state !== "running") { try { await Promise.race([audioCtx.resume(), new Promise((r) => setTimeout(r, 600))]); } catch {} }
+  return audioCtx.state === "running";
 }
 export async function measureNoiseFloor(s, ms = 2500) {
   ensureAnalyser(s);

@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=28" />
+<link rel="stylesheet" href="styles.css?v=30" />
 </head>
 <body>
 <div id="toast"></div>
@@ -208,8 +208,10 @@
           <div class="check-row"><div class="check-icon">🔈</div><div class="check-body"><div class="name">Background noise</div><div class="desc">Must be quiet — no second voice</div></div><span><span class="check-state checking" id="chk-noise">—</span> <button class="btn btn-ghost btn-sm" id="noise-btn">Test 3s</button></span></div>
         </div>
       </div>
+      <p class="subtitle" id="device-msg" style="color:#b45309;margin-top:12px;"></p>
       <div class="page-actions">
         <button class="btn btn-ghost" id="device-back">← Back</button>
+        <button class="btn btn-ghost hidden" id="api-retry">Re-check</button>
         <button class="btn btn-primary btn-lg" id="device-continue" disabled>Continue to calibration →</button>
       </div>
     </div>
@@ -258,14 +260,13 @@
           </div>
         </div>
         <div class="equalizer" id="equalizer"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-        <div class="live-caption" id="live-caption">The interview runs hands-free — just speak your answer. It moves on automatically when you pause.</div>
+        <div class="live-caption" id="live-caption" aria-live="polite" aria-label="Your answer (read-only transcript)"></div>
         <div class="row-between" style="margin-top:12px;">
           <span class="muted">Don't want to wait? Skip ahead anytime.</span>
           <button class="btn btn-ghost" id="next-q">Next question →</button>
         </div>
         <div id="typed-fallback" class="hidden">
-          <textarea id="answer-input" placeholder="Type your answer…"></textarea>
-          <button class="btn btn-primary" id="submit-answer" style="margin-top:8px;">Submit &amp; next →</button>
+          <button class="btn btn-primary" id="retry-mic" style="margin-top:8px;">Retry microphone</button>
         </div>
       </div>
     </div>
@@ -353,6 +354,6 @@
 </div>
 
 <script src="config.js"></script>
-<script src="app.js?v=36" type="module"></script>
+<script src="app.js?v=41" type="module"></script>
 </body>
 </html>

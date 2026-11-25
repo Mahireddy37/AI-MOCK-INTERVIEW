@@ -371,7 +371,9 @@ textarea { resize: vertical; min-height: 96px; }
 .equalizer { display: flex; align-items: flex-end; gap: 5px; height: 64px; margin: 18px 0; padding: 0 2px; }
 .equalizer span { flex: 1; height: 12%; background: linear-gradient(180deg, #24b473, var(--primary)); border-radius: 6px; transition: height .1s ease; min-height: 6px; }
 
-.live-caption { min-height: 46px; font-size: .95rem; line-height: 1.5; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; }
+/* read-only transcript of the spoken answer; shows a hint until speech is recognized */
+.live-caption:empty::before { content: "Your spoken answer will appear here as a transcript. The interview moves on automatically when you pause."; color: var(--text-2); opacity: .75; }
+.live-caption { user-select: text; cursor: default; min-height: 46px; font-size: .95rem; line-height: 1.5; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; }
 #typed-fallback { margin-top: 12px; }
 
 /* early-termination banner on the report */
@@ -418,7 +420,7 @@ textarea { resize: vertical; min-height: 96px; }
 .bar-track { height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 8px; }
 .bar-track > div { height: 100%; background: linear-gradient(90deg, var(--primary), #24b473); }
 .qbars { display: flex; align-items: flex-end; gap: 6px; height: 150px; margin-top: 10px; }
-.qbars .qbar { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }   /* fixed height so the bar's % height works */
+.qbars .qbar { flex: 1; min-width: 0; max-width: 150px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }   /* fixed height so the bar's % height works */
 .qbars .qbar > .fill { width: 100%; border-radius: 6px 6px 0 0; background: linear-gradient(180deg, #24b473, var(--primary)); min-height: 3px; height: calc((100% - 38px) * var(--p, 0) / 100); }   /* 38px = score label + number label + gaps */
 .qbars .qbar > .v { font-size: .68rem; font-weight: 700; color: var(--text-2); line-height: 1; }
 .qbars .qbar > .n { font-size: .68rem; color: var(--muted); }

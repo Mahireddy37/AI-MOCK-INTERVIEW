@@ -1,6 +1,6 @@
 // AI Mock Interview — front-end flow controller.
-import * as proctor from "./proctoring.js";
-import { enterLockdown, reenterFullscreen, stopLockdown } from "./lockdown.js?v=36";
+import * as proctor from "./proctoring.js?v=38";
+import { enterLockdown, reenterFullscreen, stopLockdown } from "./lockdown.js?v=39";
 
 const state = {
   token: localStorage.getItem("mi_token") || null,
@@ -25,7 +25,18 @@ const RB_HASH = "#/resume";
 const isBuilderHash = (h) => h === RB_HASH || h.startsWith(RB_HASH + "/");
 const builderPathFromHash = (h) => (h.startsWith(RB_HASH + "/") ? h.slice(RB_HASH.length) : "/");
 let lastNavHash = location.hash;
+// Pre-interview progress survives a refresh (per tab). It is stored ONLY for these setup pages and is cleared as soon
+// as any other page is shown — in particular the interview room, so an active interview is never affected by it.
+const SETUP_VIEWS = new Set(["view-type", "view-consent", "view-devicecheck", "view-calibration"]);
+function persistSetup(id) {
+  try {
+    if (SETUP_VIEWS.has(id)) sessionStorage.setItem("mi_setup", JSON.stringify({ view: id, flow: state.flow, coding: !!state.coding }));
+    else { sessionStorage.removeItem("mi_setup"); sessionStorage.removeItem("mi_speaker"); }
+  } catch {}
+}
+function readSetup() { try { return JSON.parse(sessionStorage.getItem("mi_setup") || "null"); } catch { return null; } }
 function show(id) {
+  persistSetup(id);
   const prev = document.querySelector(".view.active")?.id;
   views.forEach((v) => v.classList.toggle("active", v.id === id));
   document.querySelector(".app-shell")?.classList.toggle("wide", id !== "view-room");   // every page fills the screen, except the interview room (left exactly as it was)
@@ -134,7 +145,45 @@ function afterLogin(hasResume) {
   $("dash-name").textContent = (state.user.full_name || state.user.username).split(" ")[0];
   state.hasResume = !!hasResume;
   $("home-name").textContent = $("dash-name").textContent;
-  if (isBuilderHash(location.hash)) openResumeBuilder(); else show("view-home");
+  restoreRoute();
+}
+// After a refresh, return to the page the user was on (pre-interview pages only). The interview room is never
+// restored here: it is not persisted, so a refresh there behaves exactly as it did before.
+function restoreRoute() {
+  const h = location.hash, saved = readSetup();           // read BEFORE any show(), which rewrites it
+  if (isBuilderHash(h)) { openResumeBuilder(); return; }
+  if (saved && state.hasResume && (saved.view === "view-devicecheck" || saved.view === "view-calibration")) {
+    state.flow = saved.flow || "interview"; state.coding = !!saved.coding;
+    if (saved.view === "view-devicecheck") { renderStepper("stepper-device", 3); show("view-devicecheck"); startDeviceCheck(); }
+    else restoreCalibration();
+    return;
+  }
+  const target = VIEW_OF[h];
+  if (!target || target === "view-home" || target === "view-resume-builder" || (!state.hasResume && target !== "view-resume")) { show("view-home"); return; }
+  if (saved) { state.flow = saved.flow || "interview"; state.coding = !!saved.coding; } else if (!state.flow) state.flow = "interview";
+  lastNavHash = h;
+  if (target === "view-consent") { goConsent(); return; }
+  if (target === "view-dashboard") loadHistory();
+  if (target === "view-resume") renderStepper("stepper-resume", 0);
+  if (target === "view-type") renderStepper("stepper-type", 1);
+  show(target);
+}
+// Refresh during calibration: stay on the calibration page, silently re-run every readiness check, and only
+// let calibration proceed if they all pass; otherwise fall back to the device-check page showing what failed.
+async function restoreCalibration() {
+  renderStepper("stepper-calib", 4); show("view-calibration");
+  $("calib-start").disabled = true;
+  const keepSpeaker = (() => { try { return sessionStorage.getItem("mi_speaker") === "1"; } catch { return false; } })();
+  const done = startDeviceCheck({ keepSpeaker });              // resets + re-validates synchronously-first, then async
+  $("calib-instruction").textContent = "Re-validating your camera, microphone and environment…";
+  await done;
+  const run = checkRun;
+  for (let i = 0; i < 40 && !deviceBlock && run === checkRun && !Object.entries(dchecks).every(([k, v]) => k === "speaker" || v); i++) await new Promise((r) => setTimeout(r, 250));
+  if (run !== checkRun || document.querySelector(".view.active")?.id !== "view-calibration") return;
+  if (devicesReady()) {
+    $("calib-instruction").textContent = "Click “Start calibration” — then follow each green dot with your eyes.";
+    $("calib-start").disabled = false;
+  } else { renderStepper("stepper-device", 3); show("view-devicecheck"); toast("Please finish the setup checks again."); }
 }
 $("home-interview").addEventListener("click", () => {
   if (state.hasResume) { loadHistory(); show("view-dashboard"); }
@@ -377,55 +426,154 @@ $("consent-back").addEventListener("click", () => history.back());   // previous
 $("consent-continue").addEventListener("click", () => { renderStepper("stepper-device", 3); startDeviceCheck(); show("view-devicecheck"); });
 
 // ---------- device check ----------
+// Pre-interview validation, in order: AI API key → browser → camera → microphone → background noise → readiness.
+// Each check shows one of: not checked / checking / passed / failed / action required, and the Continue button
+// is enabled ONLY when every mandatory check has passed — warnings never grant access.
+const NOISE_MAX = 75;     // speech-band level (0-255); at or above this the room is too noisy to start
 const dchecks = { browser: false, mic: false, speaker: false, face: false, noise: false };
-let audioStop = null;
+const REQUIRED_TEXT = { browser: "a supported browser", mic: "a working microphone", speaker: "speaker confirmation", face: "your face visible (one person)", noise: "a quiet environment" };
+let audioStop = null, faceLoopId = null, stopDeviceWatch = null, checkRun = 0, deviceBlock = "", deviceQuiet = false;   // deviceQuiet: blocked, but the reason is already shown on its own row
 function setChk(id, cls, txt) { const el = $(id); el.className = "check-state " + cls; el.textContent = txt; }
-function updateDeviceContinue() { $("device-continue").disabled = !(dchecks.browser && dchecks.mic && dchecks.speaker && dchecks.face && dchecks.noise); }
-async function startDeviceCheck() {
-  Object.keys(dchecks).forEach((k) => (dchecks[k] = false)); updateDeviceContinue();
-  dchecks.browser = "mediaDevices" in navigator; setChk("chk-browser", dchecks.browser ? "pass" : "fail", dchecks.browser ? "supported ✓" : "unsupported");
-  try { const t0 = performance.now(); await api("/api/health"); setChk("chk-net", "pass", `${Math.round(performance.now() - t0)}ms ✓`); } catch { setChk("chk-net", "warn", "offline"); }
-  const cam = await proctor.startCamera($("check-cam"));
-  if (!cam.ok) { setChk("chk-mic", "fail", "blocked"); setChk("chk-face", "fail", "no camera"); toast("Allow camera & microphone to continue."); return; }
-  const stream = proctor.getStream();
-  audioStop = proctor.startAudioMeter(stream, (lv) => { $("mic-meter").style.width = lv + "%"; if (lv > 6 && !dchecks.mic) { dchecks.mic = true; setChk("chk-mic", "pass", "working ✓"); updateDeviceContinue(); } });
-  setChk("chk-mic", "checking", "say something…");
-  setChk("chk-face", "checking", "loading model…");
-  const modelOk = await proctor.loadFaceModel();
-  const faceLoop = setInterval(() => {
-    if (!$("view-devicecheck").classList.contains("active")) { clearInterval(faceLoop); return; }
-    if (!modelOk) { dchecks.face = true; setChk("chk-face", "warn", "camera on (detection n/a)"); updateDeviceContinue(); clearInterval(faceLoop); return; }
-    const { faces } = proctor.detectOnce($("check-cam"));
-    if (faces === 1) { dchecks.face = true; setChk("chk-face", "pass", "face detected ✓"); updateDeviceContinue(); }
-    else if (faces > 1) { dchecks.face = false; setChk("chk-face", "fail", `${faces} people!`); updateDeviceContinue(); }
-    else if (faces === 0) { dchecks.face = false; setChk("chk-face", "warn", "no face"); updateDeviceContinue(); }
-  }, 500);
+function updateDeviceContinue() {
+  const missing = Object.keys(REQUIRED_TEXT).filter((k) => !dchecks[k]);
+  $("device-continue").disabled = missing.length > 0;
+  $("device-msg").textContent = "";   // no hint lines under the checks
 }
+// Live re-verification right before access is granted (never trust an earlier "passed").
+function devicesReady() {
+  const st = proctor.deviceStatus();
+  return Object.values(dchecks).every(Boolean) && st.audio && st.video;
+}
+// Drops EVERY piece of per-interview setup state and releases camera/mic, so the next interview starts from zero.
+function resetInterviewSetup() {
+  checkRun++;                                   // invalidates any in-flight check from the previous run
+  Object.keys(dchecks).forEach((k) => (dchecks[k] = false));
+  deviceBlock = ""; deviceQuiet = false;
+  if (faceLoopId) { clearInterval(faceLoopId); faceLoopId = null; }
+  if (audioStop) { try { audioStop(); } catch {} audioStop = null; }
+  if (stopDeviceWatch) { try { stopDeviceWatch(); } catch {} stopDeviceWatch = null; }
+  proctor.stopCamera();                         // stops tracks + closes the audio analyser
+  $("check-cam").srcObject = null;
+  state.baseline = null;
+  $("calib-join").classList.add("hidden"); $("calib-start").textContent = "Start calibration";
+  $("calib-instruction").textContent = "Click “Start calibration” — then follow each green dot with your eyes.";
+}
+function resetDeviceCheckUI() {
+  ["chk-browser", "chk-net", "chk-mic", "chk-face", "chk-noise"].forEach((id) => setChk(id, "checking", "not checked"));
+  $("api-retry").classList.add("hidden");
+  $("mic-meter").style.width = "0%"; $("chk-mic").closest(".check-row").querySelector(".check-icon").classList.remove("mic-live");
+  $("tone-ok").classList.add("hidden"); $("tone-ok").textContent = "I heard it ✓";
+  $("noise-btn").disabled = true;
+}
+function blockDevices(msg) { deviceBlock = msg; $("api-retry").classList.remove("hidden"); updateDeviceContinue(); }
+const mediaWhy = (e) => (e === "NotAllowedError" || e === "SecurityError") ? "permission denied" : (e === "NotFoundError" || e === "OverconstrainedError") ? "not found" : "unavailable";
+
+// 4. Background noise — measured automatically; the RESULT decides access.
+async function runNoiseCheck() {
+  const run = checkRun, s = proctor.getStream();
+  dchecks.noise = false; updateDeviceContinue();
+  if (!s || !proctor.deviceStatus().audio) { setChk("chk-noise", "warn", "action required"); return; }
+  // After a page refresh the browser keeps audio suspended until a click; a suspended context reads as silence,
+  // which would wrongly "pass" the noise check. Never trust it — ask for a click instead.
+  if (!(await proctor.audioRunning(s))) {
+    setChk("chk-noise", "warn", "action required"); $("noise-btn").disabled = false;
+    deviceBlock = "";
+    updateDeviceContinue(); return;
+  }
+  setChk("chk-noise", "checking", "listening 3s… stay quiet"); $("noise-btn").disabled = true;
+  const floor = await proctor.measureNoiseFloor(s, 3000);
+  if (run !== checkRun) return;
+  $("noise-btn").disabled = false;
+  if (!proctor.deviceStatus().audio) { setChk("chk-noise", "warn", "action required"); return; }   // mic vanished mid-test
+  if (floor < NOISE_MAX) { dchecks.noise = true; setChk("chk-noise", "pass", "Passed"); deviceBlock = ""; }
+  else {
+    setChk("chk-noise", "fail", "Too Noisy");
+    deviceBlock = "Background noise is too high. Move somewhere quieter (no other voices), then click “Test 3s” again.";
+    toast("Too much background noise — the interview can't start until the room is quiet.");
+  }
+  updateDeviceContinue();
+}
+function onDeviceLost() {                       // camera/mic unplugged, revoked or OS-muted
+  const cur = document.querySelector(".view.active")?.id;
+  if (cur !== "view-devicecheck" && cur !== "view-calibration") return;
+  const st = proctor.deviceStatus();
+  if (!st.audio) { dchecks.mic = false; dchecks.noise = false; setChk("chk-mic", "fail", "disconnected"); setChk("chk-noise", "warn", "action required"); }
+  if (!st.video) { dchecks.face = false; setChk("chk-face", "fail", "camera disconnected"); }
+  if (st.audio && st.video) return;
+  blockDevices("A camera or microphone was disconnected or blocked. Reconnect it and click “Re-check”.");
+  if (cur === "view-calibration") show("view-devicecheck");
+}
+navigator.mediaDevices?.addEventListener?.("devicechange", () => { if (stopDeviceWatch) onDeviceLost(); });
+
+async function startDeviceCheck(opts = {}) {
+  resetInterviewSetup(); resetDeviceCheckUI();
+  // Only a refresh DURING calibration keeps the (manual) speaker confirmation; every other run starts fully fresh.
+  if (opts.keepSpeaker) { dchecks.speaker = true; $("tone-ok").classList.remove("hidden"); $("tone-ok").textContent = "confirmed ✓"; }
+  updateDeviceContinue();
+  const run = checkRun, stale = () => run !== checkRun;
+  dchecks.browser = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext));
+  setChk("chk-browser", dchecks.browser ? "pass" : "fail", dchecks.browser ? "supported ✓" : "failed");
+  if (!dchecks.browser) { blockDevices("This browser lacks the required camera/microphone APIs. Use a current Chrome, Edge or Firefox."); return; }
+  try { const t0 = performance.now(); await api("/api/health"); setChk("chk-net", "pass", `${Math.round(performance.now() - t0)}ms ✓`); } catch { setChk("chk-net", "warn", "offline"); }
+  if (stale()) return;
+  // 2+3. Camera and microphone (browser permission prompt happens here; already-granted permissions don't re-prompt,
+  // but a brand-new stream is always opened so we verify the devices work right now).
+  setChk("chk-mic", "checking", "checking…"); setChk("chk-face", "checking", "checking…");
+  const cam = await proctor.startCamera($("check-cam"));
+  if (stale()) { proctor.stopCamera(); return; }
+  if (!cam.ok) {
+    const p = await proctor.probeDevices();
+    if (stale()) return;
+    if (p.cam) setChk("chk-face", "fail", "camera " + mediaWhy(p.cam)); else setChk("chk-face", "warn", "action required");
+    if (p.mic) setChk("chk-mic", "fail", "microphone " + mediaWhy(p.mic)); else setChk("chk-mic", "warn", "action required");
+    setChk("chk-noise", "warn", "action required");
+    blockDevices("Camera and microphone access is required. Allow both in the browser (lock icon in the address bar) and connect any missing device, then click “Re-check”.");
+    return;
+  }
+  stopDeviceWatch = proctor.watchDevices(onDeviceLost);
+  const stream = proctor.getStream();
+  const micIcon = $("chk-mic").closest(".check-row").querySelector(".check-icon");
+  audioStop = proctor.startSetupMeter(stream, (lv) => { $("mic-meter").style.width = lv + "%"; micIcon.classList.toggle("mic-live", lv > 8); });
+  const st = proctor.deviceStatus();
+  if (!st.audio) { setChk("chk-mic", "fail", "no signal"); setChk("chk-noise", "warn", "action required"); blockDevices("The microphone isn't delivering audio. Check it isn't muted or in use by another app, then click “Re-check”."); return; }
+  dchecks.mic = true; setChk("chk-mic", "pass", "working ✓");
+  // Background noise is NEVER measured automatically — only when the user clicks "Test 3s".
+  setChk("chk-noise", "warn", "not tested"); $("noise-btn").disabled = false;
+  deviceBlock = "";
+  // Face detection runs alongside the noise measurement.
+  setChk("chk-face", "checking", "loading model…");
+  const faceReady = proctor.loadFaceModel().then((modelOk) => {
+    if (stale()) return;
+    const faceLoop = faceLoopId = setInterval(() => {
+      const curView = document.querySelector(".view.active")?.id;
+      if (stale() || (curView !== "view-devicecheck" && curView !== "view-calibration")) { clearInterval(faceLoop); return; }
+      if (curView === "view-calibration" && dchecks.face) { clearInterval(faceLoop); return; }   // don't compete with calibration's own gaze sampling
+      if (!proctor.deviceStatus().video) { dchecks.face = false; setChk("chk-face", "fail", "camera disconnected"); updateDeviceContinue(); return; }
+      if (!modelOk) { dchecks.face = true; setChk("chk-face", "warn", "camera on (detection n/a)"); updateDeviceContinue(); clearInterval(faceLoop); return; }
+      const { faces } = proctor.detectOnce($("check-cam"));
+      if (faces === 1) { dchecks.face = true; setChk("chk-face", "pass", "face detected ✓"); }
+      else if (faces > 1) { dchecks.face = false; setChk("chk-face", "fail", `${faces} people!`); }
+      else if (faces === 0 && !dchecks.face) setChk("chk-face", "warn", "action required");   // once passed, a momentary miss must not undo it
+      updateDeviceContinue();
+    }, 500);
+  });
+  await faceReady;
+  updateDeviceContinue();
+}
+$("api-retry").addEventListener("click", startDeviceCheck);   // "Re-check": re-runs the WHOLE sequence from scratch
 $("tone-btn").addEventListener("click", () => {
   try { const ctx = new (window.AudioContext || window.webkitAudioContext)(); const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 440; o.connect(g); g.connect(ctx.destination); g.gain.value = 0.1; o.start(); setTimeout(() => { o.stop(); ctx.close(); }, 600); $("tone-ok").classList.remove("hidden"); } catch { toast("Could not play tone."); }
 });
-$("tone-ok").addEventListener("click", () => { dchecks.speaker = true; $("tone-ok").textContent = "confirmed ✓"; updateDeviceContinue(); });
-$("noise-btn").addEventListener("click", async () => {
-  const s = proctor.getStream(); if (!s) { toast("Enable your microphone first."); return; }
-  setChk("chk-noise", "checking", "listening… stay quiet"); $("noise-btn").disabled = true;
-  const floor = await proctor.measureNoiseFloor(s, 3000); $("noise-btn").disabled = false;
-  // speech-band score: ambient fan/breathing stays low (~5-25); voice is higher
-  if (floor < 75) {
-    dchecks.noise = true;
-    setChk("chk-noise", "pass", "quiet ✓");
-  } else {
-    // allow proceeding with warning so candidates in normal rooms are not blocked
-    dchecks.noise = true;
-    setChk("chk-noise", "warn", "noise detected ⚠️");
-    toast("Background noise detected. Try to stay quiet, but you may proceed.");
-  }
-  updateDeviceContinue();
-});
+$("tone-ok").addEventListener("click", () => { try { sessionStorage.setItem("mi_speaker", "1"); } catch {} dchecks.speaker = true; $("tone-ok").textContent = "confirmed ✓"; updateDeviceContinue(); });
+$("noise-btn").addEventListener("click", () => { if (!proctor.getStream()) { toast("Fix the failed checks above first."); return; } runNoiseCheck(); });
 $("device-back").addEventListener("click", () => { cleanupMedia(); goConsent(); });
-$("device-continue").addEventListener("click", () => { renderStepper("stepper-calib", 4); show("view-calibration"); });
+$("device-continue").addEventListener("click", () => {
+  if (!devicesReady()) { toast("A required check no longer passes."); updateDeviceContinue(); return; }
+  renderStepper("stepper-calib", 4); show("view-calibration");
+});
 
 // ---------- gaze calibration ----------
-$("calib-back").addEventListener("click", () => show("view-devicecheck"));
+$("calib-back").addEventListener("click", () => { renderStepper("stepper-device", 3); show("view-devicecheck"); startDeviceCheck(); });   // returning to the device check re-runs it from scratch
 $("calib-start").addEventListener("click", runCalibration);
 async function runCalibration() {
   $("calib-start").disabled = true; const dot = $("calib-dot"); dot.classList.add("on");
@@ -458,17 +606,25 @@ $("calib-join").addEventListener("click", joinInterview);
 
 // ---------- join → session + room ----------
 async function joinInterview() {
+  // Final readiness gate: every mandatory check must STILL pass and both devices must be live right now.
+  if (!devicesReady()) { toast("Setup checks incomplete — please redo the device check."); renderStepper("stepper-device", 3); show("view-devicecheck"); startDeviceCheck(); return; }
   $("calib-join").disabled = true;
   showLoading("Starting your interview", "Setting up your proctored session…");
   try {
+    // The server re-validates the API key itself (503 if not accepted), so this cannot be bypassed from the client.
     const data = await api("/api/session/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: state.flow, coding: state.coding }) });
     state.sessionId = data.session_id; state.plan = data.plan; state.coding = data.coding;
-  } catch (e) { hideLoading(); toast("Could not start session: " + e.message); $("calib-join").disabled = false; return; }
+  } catch (e) {
+    hideLoading(); $("calib-join").disabled = false;
+    toast("Interview cannot start: " + e.message);
+    renderStepper("stepper-device", 3); show("view-devicecheck"); startDeviceCheck();   // shows the failed API-key check with the reason
+    return;
+  }
   hideLoading(); $("calib-join").disabled = false;
   state.itemIndex = 0; state.transcript = []; state.codingResult = null; state.events = [];
   state.violations = { leftScreen: 0, faceAbsent: 0, secondPerson: 0, lastLeftAt: 0 };
   state.terminated = false; state.terminationReason = null; state.ended = false;
-  disposeEditor(); $("coding-result").className = "run-result"; $("monaco-editor").innerHTML = ""; state.problem = null;
+  $("coding-result").className = "run-result"; disposeEditor(); $("monaco-editor").innerHTML = ""; state.problem = null;
 
   const stream = proctor.getStream();
   if (stream) { $("proctor-cam").srcObject = stream; $("proctor-cam").play?.().catch(() => {}); $("proctor-cam").classList.add("visible"); $("proctor-badge").classList.add("visible"); }
@@ -604,32 +760,48 @@ function stopSpeaking() {
 
 // Server-side speech-to-text backup: record short standalone audio segments and send each to
 // /api/transcribe. Used whenever the browser's own recognizer is missing, blocked or silent.
-const SEG_MS = 4000;
+const SEG_MS = 6000, SEG_MAX_MS = 12000;   // longer segments = fewer words cut mid-way, better Whisper accuracy
 function startServerStt(eng, stream) {
   if (!state.stt || !stream || typeof MediaRecorder === "undefined" || !stream.getAudioTracks().length) return null;
   const audio = new MediaStream(stream.getAudioTracks());
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((m) => MediaRecorder.isTypeSupported(m)) || "";
-  let stopped = false, rec = null, timer = null;
+  let stopped = false, rec = null, timer = null, stopP = null, segT0 = 0;
+  const pending = (eng.pending = eng.pending || new Set());
   const cycle = () => {
     if (stopped) return;
     let chunks = [];
     eng.segPeak = 0;
+    const part = { startW: (eng.brWords || []).length, endW: null, srv: null };   // browser words spoken during this segment
+    (eng.parts = eng.parts || []).push(part);
     try { rec = new MediaRecorder(audio, mime ? { mimeType: mime } : undefined); } catch { return; }
     rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-    rec.onstop = async () => {
+    rec.onstop = () => {
+      const job = segUpload(part, chunks);
+      pending.add(job); job.finally(() => pending.delete(job));
+    };
+    const segUpload = async (part, chunks) => {
+      part.endW = (eng.brWords || []).length;
       const peak = eng.segPeak, blob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" });
       if (!stopped) cycle();                                    // start the next segment right away
-      if (peak < 8 || eng.decided) return;                      // silent segment → don't bother the server
+      if (peak < 8) { part.srv = ""; return; }                  // silent segment → nothing to transcribe
+      if (eng.decided) return;
       try {
         const fd = new FormData();
+        const skills = (state.resume?.skills || []).slice(0, 25).join(", ");
+        fd.append("context", `${eng.item?.question || ""}
+${skills}`.slice(0, 600));   // vocabulary hints for the recognizer
+        fd.append("previous", (eng.srvText || "").slice(-200));                           // continuity across 7 s segments
         fd.append("file", blob, "seg." + (blob.type.includes("mp4") ? "mp4" : blob.type.includes("ogg") ? "ogg" : "webm"));
         const r = await api("/api/transcribe", { method: "POST", body: fd });
         const text = (r.text || "").trim();
-        if (text && !eng.decided) {                             // server (Whisper) text is more accurate than the browser's, so it wins
-          eng.srvText = ((eng.srvText || "") + " " + text).trim();
-          if (!eng.started) { eng.started = true; setStatus("Answering… pause when you're done", "answering"); }
-          eng.answer = eng.srvText; eng.lastSpeechAt = Date.now();
-          $("live-caption").textContent = eng.srvText;
+        if (!eng.decided) {                             // server (Whisper) text replaces ONLY its own segment's browser words
+          part.srv = text;
+          eng.srvText = eng.parts.map((x) => x.srv || "").join(" ").trim();
+          if (text) {                                           // an empty result (silence/noise) must not reset the pause timer
+            if (!eng.started) { eng.started = true; setStatus("Answering… pause when you're done", "answering"); }
+            eng.lastSpeechAt = Date.now();
+          }
+          rebuildAnswer(eng);
         }
       } catch (e) {
         console.warn("[stt] server transcription failed:", e.message);
@@ -637,25 +809,39 @@ function startServerStt(eng, stream) {
       }
     };
     rec.start();
-    timer = setTimeout(() => { try { rec.state === "recording" && rec.stop(); } catch {} }, SEG_MS);
+    segT0 = Date.now();
+    // Cut the segment at a natural pause (quiet for 350 ms) once it is long enough; hard limit 12 s. Never mid-word.
+    clearInterval(timer);
+    timer = setInterval(() => {
+      const age = Date.now() - segT0, quiet = Date.now() - (eng.lastLoud || 0) > 350;
+      if ((age >= SEG_MS && quiet) || age >= SEG_MAX_MS) { clearInterval(timer); try { rec.state === "recording" && rec.stop(); } catch {} }
+    }, 100);
   };
   cycle();
-  return () => { stopped = true; clearTimeout(timer); try { rec && rec.state === "recording" && rec.stop(); } catch {} };
+  // Stop recording and resolve once the final segment AND every in-flight transcript has come back (so no tail words are lost).
+  return () => stopP || (stopP = new Promise((res) => {
+    stopped = true; clearInterval(timer);
+    const flush = () => Promise.allSettled([...pending]).then(() => Promise.allSettled([...pending])).then(res);
+    if (rec && rec.state === "recording") {
+      const prev = rec.onstop; rec.onstop = (ev) => { prev && prev(ev); flush(); };
+      try { rec.stop(); } catch { flush(); }
+    } else flush();
+  }));
 }
 
 function startListening(item) {
   if (state.ended) return;                        // don't start listening after the interview ended
-  if (!SR && !state.stt) return startTypedFallback(item);
+  if (!SR && !state.stt) return voiceUnavailable(item);
   $("typed-fallback").classList.add("hidden");
-  const eng = engine = { item, answer: "", finalText: "", started: false, lastSpeechAt: 0, decided: false, startedAt: Date.now(), waveStop: null, loop: null, segPeak: 0, srHeard: false, srvText: "", recStop: null };
+  const eng = engine = { item, answer: "", finalText: "", started: false, lastSpeechAt: 0, decided: false, startedAt: Date.now(), waveStop: null, loop: null, segPeak: 0, srHeard: false, srvText: "", recStop: null, brWords: [], parts: [] };
   setStatus("Listening — start speaking", "listening");
   const stream = proctor.getStream();
-  if (stream) eng.waveStop = proctor.startAudioMeter(stream, (lv) => { eng.segPeak = Math.max(eng.segPeak, lv); drawEqualizer(lv); });
+  if (stream) eng.waveStop = proctor.startAudioMeter(stream, (lv) => { eng.segPeak = Math.max(eng.segPeak, lv); if (lv >= 8) eng.lastLoud = Date.now(); drawEqualizer(lv); });
   proctor.setSpeaking(true);   // don't flag the candidate's own voice as background noise
   eng.recStop = startServerStt(eng, stream);
   if (!SR) { eng.loop = setInterval(() => listenTick(eng), 150); return; }
   try {
-    recog = new SR(); recog.lang = "en-US"; recog.interimResults = true; recog.continuous = true;
+    recog = new SR(); recog.lang = "en-IN"; recog.interimResults = true; recog.continuous = true;
     recog.onresult = (e) => onSpeech(eng, e);
     const FATAL = {
       "not-allowed": "Microphone blocked — allow mic access (lock icon in the address bar) and reload",
@@ -668,22 +854,22 @@ function startListening(item) {
     // Browser recognizer unusable → keep going on server transcription if available, else typed answer.
     const dropRecog = (msg) => {
       if (state.stt && eng.recStop) { recogDropped = true; try { recog.onend = null; recog.abort(); } catch {} return; }
-      stopEngine(); startTypedFallback(item, msg);
+      stopEngine(); voiceUnavailable(item, msg);
     };
     recog.onerror = (ev) => {
       console.warn("[speech] error:", ev.error);
-      if (ev.error === "not-allowed" || ev.error === "audio-capture") { stopEngine(); startTypedFallback(item, FATAL[ev.error]); }
+      if (ev.error === "not-allowed" || ev.error === "audio-capture") { stopEngine(); voiceUnavailable(item, FATAL[ev.error]); }
       else if (FATAL[ev.error]) dropRecog(FATAL[ev.error]);
     };
     recog.onend = () => {
       if (eng.decided || engine !== eng || recogDropped) return;
       // recognition ended without ever hearing anything several times → rely on server STT or typing
-      if (!eng.started && ++restarts > 6) return dropRecog("Couldn't hear you — type your answer instead");
+      if (!eng.started && ++restarts > 6) return dropRecog("Couldn't hear you — check your microphone");
       setTimeout(() => { if (!eng.decided && engine === eng && !recogDropped) { try { recog.start(); } catch {} } }, 250);
     };
     recog.onstart = () => console.info("[speech] listening");
     recog.start();
-  } catch { if (!state.stt) return startTypedFallback(item); }
+  } catch { if (!state.stt) return voiceUnavailable(item); }
   eng.loop = setInterval(() => listenTick(eng), 150);
 }
 function listenTick(eng) {
@@ -699,19 +885,55 @@ function listenTick(eng) {
     if (left <= 0) finishAnswer(eng, eng.answer.trim());
   }
 }
+// Answer = per 7 s segment: Whisper text when it has arrived, otherwise the browser's words for that segment.
+// Nothing already captured is ever dropped when new speech or a server transcript arrives.
+const _norm = (w) => w.toLowerCase().replace(/[^a-z0-9]/g, "");
+// Drop leading words of `next` that merely repeat the tail of `done` (browser words arrive late, so a segment's
+// preview can start with words Whisper already transcribed for the previous segment).
+function trimOverlap(done, next) {
+  const a = done.split(/\s+/).filter(Boolean), b = next.split(/\s+/).filter(Boolean);
+  for (let k = Math.min(14, a.length, b.length); k > 0; k--) {
+    if (a.slice(-k).every((w, i) => _norm(w) === _norm(b[i]))) return b.slice(k).join(" ");
+  }
+  return b.join(" ");
+}
+function rebuildAnswer(eng) {
+  const w = eng.brWords || [], parts = eng.parts || [];
+  let text = "";
+  if (!parts.length) text = w.join(" ");
+  else {
+    text = w.slice(0, parts[0].startW).join(" ");
+    for (const p of parts) {
+      if (p.srv != null) { text = (text + " " + p.srv.trim()).trim(); continue; }      // Whisper result (may be "" = silence)
+      const br = w.slice(p.startW, p.endW == null ? w.length : p.endW).join(" ");        // not transcribed yet / failed → browser words
+      text = (text + " " + trimOverlap(text, br)).trim();
+    }
+  }
+  text = text.trim();
+  if (text) { eng.answer = text; $("live-caption").textContent = text; }
+}
 function onSpeech(eng, e) {
   if (eng.decided) return;
   let interim = "";
   for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) eng.finalText += r[0].transcript + " "; else interim += r[0].transcript; }
   const combined = (eng.finalText + interim).trim();
   if (combined) {
+    eng.brWords = combined.split(/\s+/);
     eng.srHeard = true;                         // browser recognizer works → ignore server transcripts
     if (!eng.started) { eng.started = true; setStatus("Answering… pause when you're done", "answering"); }
     eng.lastSpeechAt = Date.now();
-    if (!eng.srvText) { eng.answer = combined; $("live-caption").textContent = combined; }   // live preview until server text arrives
+    rebuildAnswer(eng);
   }
 }
 function finishAnswer(eng, text) {
+  if (eng.decided || eng.finishing) return;
+  eng.finishing = true;
+  if (!eng.recStop) return completeAnswer(eng, text);
+  setStatus("Finishing your answer…", "answering");
+  // flush the last recorded segment through Whisper before closing (max 8 s), so the end of the answer is never cut off
+  Promise.race([eng.recStop(), new Promise((r) => setTimeout(r, 8000))]).then(() => completeAnswer(eng, (eng.answer || text || "").trim()));
+}
+function completeAnswer(eng, text) {
   if (eng.decided) return; eng.decided = true;
   stopEngine();
   setStatus(text ? "Got it — next question" : "No answer — moving on", "");
@@ -737,20 +959,20 @@ function stopEngine() {
   resetEqualizer();
 }
 
-// typed fallback — only when speech recognition is unavailable or mic is blocked
-function startTypedFallback(item, reason) {
-  $("typed-fallback").classList.remove("hidden");
-  setStatus(reason || (SR ? "Voice unavailable — type your answer" : "This browser has no speech recognition — use Chrome/Edge, or type your answer"), "");
+// Answers are voice-only (no typing). If the mic or speech recognition can't work, say exactly why and
+// offer "Retry microphone"; the candidate can still use "Next question" to skip.
+function voiceUnavailable(item, reason) {
+  $("typed-fallback").classList.remove("hidden");           // now only holds the "Retry microphone" button
+  const why = reason || (SR ? "Voice isn't available right now." : "This browser has no speech recognition — open the interview in Chrome or Edge.");
+  setStatus(why, "");
+  $("live-caption").textContent = why + " Check your microphone, then click “Retry microphone”.";
   if (reason) toast("🎤 " + reason);
-  setCountdown(0, 0); $("answer-input").value = ""; $("answer-input").focus();
+  setCountdown(0, 0);
 }
-$("submit-answer").addEventListener("click", () => {
-  const item = state.plan[state.itemIndex]; if (!item || item.type !== "theory") return;
-  const entry = { type: "theory", question: item.question, answer: $("answer-input").value.trim(), score: null, note: "" };
-  state.transcript.push(entry);
-  scoreInBackground(entry);
-  $("typed-fallback").classList.add("hidden");
-  nextItem();
+$("retry-mic").addEventListener("click", () => {
+  const item = state.plan[state.itemIndex]; if (state.ended || !item || item.type !== "theory") return;
+  $("typed-fallback").classList.add("hidden"); $("live-caption").textContent = "";
+  startListening(item);
 });
 // skip the 15s wait and go to the next question immediately
 $("next-q").addEventListener("click", () => { if (engine && !engine.decided) finishAnswer(engine, (engine.answer || "").trim()); });
@@ -796,10 +1018,12 @@ async function mountEditor(initial) {
     state.editor = window.monaco.editor.create($("monaco-editor"), {
       value: initial, language: "python", theme: "vs", fontSize: 13, minimap: { enabled: false }, automaticLayout: true, scrollBeyondLastLine: false,
       tabSize: 4, insertSpaces: true, detectIndentation: false, autoIndent: "full",
-      quickSuggestions: false, acceptSuggestionOnEnter: "off",   // pop-up no longer hijacks arrows/Enter; Ctrl+Space still opens it
+      quickSuggestions: false, acceptSuggestionOnEnter: "off",   // pop-up no longer hijacks ↑/↓/Enter; Ctrl+Space still opens it
       cursorSmoothCaretAnimation: "off", smoothScrolling: false,
     });
-    // A plain Backspace must remove exactly ONE character (Ctrl/Alt/Meta+Backspace and IME composition untouched).
+    // A plain Backspace must remove exactly ONE character. We run Monaco's own single-character delete
+    // ourselves (once, with the browser default suppressed) so no OS/IME/"word-delete" behaviour can widen it.
+    // Ctrl/Alt/Meta+Backspace and IME composition (keyCode 229) are left alone.
     state.editor.onKeyDown((e) => {
       const b = e.browserEvent;
       if (e.keyCode === window.monaco.KeyCode.Backspace && !b.ctrlKey && !b.altKey && !b.metaKey && !b.isComposing && b.keyCode !== 229) {
@@ -842,7 +1066,13 @@ async function runCode(isSubmit) {
 
 // ---------- end + report ----------
 $("end-btn").addEventListener("click", () => { if (confirm("End the session and generate your report?")) endInterview(); });
-function cleanupMedia() { if (audioStop) { audioStop(); audioStop = null; } if (state.stopMonitor) { state.stopMonitor(); state.stopMonitor = null; } proctor.stopCamera(); }
+function cleanupMedia() {
+  if (audioStop) { audioStop(); audioStop = null; }
+  if (state.stopMonitor) { state.stopMonitor(); state.stopMonitor = null; }
+  proctor.stopCamera();
+  $("proctor-cam").srcObject = null;
+  resetInterviewSetup();       // forget every previous check result so the next interview is validated from scratch
+}
 async function endInterview() {
   if (state.ended) return;                        // guard: end the interview exactly once (no second report)
   state.ended = true;
@@ -853,7 +1083,23 @@ async function endInterview() {
   show("view-report");
   submitReport();
 }
+// When the interview ends early, list every planned item in the report; unattempted ones score 0.
+function padTranscriptWithUnattempted() {
+  const plan = state.plan || [];
+  const done = (t) => t.type === "coding" ? 1 : 0;
+  const theoryDone = state.transcript.filter((t) => !done(t)).length;
+  const codingDone = state.transcript.some(done);
+  let ti = 0;
+  for (const item of plan) {
+    if (item.type === "theory") {
+      if (ti++ >= theoryDone) state.transcript.push({ type: "theory", question: item.question, answer: "(no answer)", score: 0, note: "Not attempted — interview ended early" });
+    } else if (!codingDone) {
+      state.transcript.push({ type: "coding", question: item.title ? `Coding: ${item.title}` : "Coding problem", answer: "(no answer)", score: 0, note: "Not attempted — interview ended early" });
+    }
+  }
+}
 async function submitReport() {
+  padTranscriptWithUnattempted();
   $("report-retry").classList.add("hidden");
   $("report-summary").textContent = "Generating your report…";
   showLoading("Generating your report", "Scoring your answers and compiling your report…");
