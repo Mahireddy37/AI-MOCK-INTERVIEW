@@ -468,6 +468,11 @@ html::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .btn-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .page .page-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
 .btn-sm { padding: 7px 14px; font-size: .85rem; }
+.btn-delete { background: transparent; border: none; box-shadow: none; display: inline-flex; align-items: center; justify-content: center; padding: 6px; vertical-align: middle; border-radius: 10px; cursor: pointer; }
+.btn-delete:hover { background: rgba(230,57,70,.12); transform: scale(1.08); }
+.btn-delete:disabled { opacity: .6; cursor: not-allowed; }
+.row-actions { white-space: nowrap; text-align: right; }
+.row-actions .btn + .btn { margin-left: 8px; }
 /* fixed line-height so arrow glyphs (←, ↑, ⬇) from fallback fonts don't make buttons uneven in height */
 .page .btn { line-height: 1.25; }
 

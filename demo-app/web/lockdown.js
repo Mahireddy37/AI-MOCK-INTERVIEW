@@ -16,11 +16,15 @@ export async function enterLockdown(containerEl, { onEvent, onFullscreenExit } =
 
   const emit = (type, detail) => onEvent && onEvent({ type, ts: Date.now(), detail });
 
-  const block = (e) => { e.preventDefault(); emit("copy_paste", e.type); };
+  // Copy/cut *inside the coding editor* only moves the candidate's own code around, so it is allowed
+  // (Ctrl+C / Ctrl+X). Paste stays blocked everywhere, so nothing external can get in.
+  const inEditor = (e) => !!(e.target && e.target.closest && e.target.closest(".monaco-editor"));
+  const block = (e) => { if ((e.type === "copy" || e.type === "cut") && inEditor(e)) return; e.preventDefault(); emit("copy_paste", e.type); };
   const onCtx = (e) => { e.preventDefault(); emit("copy_paste", "contextmenu"); };
   const onKey = (e) => {
     const k = (e.key || "").toLowerCase();
     const combo = e.ctrlKey || e.metaKey;
+    if (combo && (k === "c" || k === "x") && !e.shiftKey && inEditor(e)) return;
     // copy/paste/cut, print, devtools, view-source, save
     if ((combo && ["c", "v", "x", "p", "s", "u"].includes(k)) ||
         k === "printscreen" || k === "f12" ||

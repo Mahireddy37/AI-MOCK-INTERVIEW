@@ -714,6 +714,13 @@ async def sessions_list(user: dict = Depends(current_user)):
                           "completed_at": r["completed_at"].isoformat() if r["completed_at"] else None} for r in rows]}
 
 
+@app.delete("/api/session/{session_id}")
+async def session_delete(session_id: int, user: dict = Depends(current_user)):
+    if not await db.delete_session(session_id, user["id"]):
+        raise HTTPException(404, "Session not found")
+    return {"ok": True}
+
+
 @app.get("/api/session/{session_id}")
 async def session_detail(session_id: int, user: dict = Depends(current_user)):
     """Full stored report for the reports screen's 'view questions & answers'."""

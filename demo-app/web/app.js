@@ -1,6 +1,6 @@
 // AI Mock Interview — front-end flow controller.
 import * as proctor from "./proctoring.js";
-import { enterLockdown, reenterFullscreen, stopLockdown } from "./lockdown.js";
+import { enterLockdown, reenterFullscreen, stopLockdown } from "./lockdown.js?v=36";
 
 const state = {
   token: localStorage.getItem("mi_token") || null,
@@ -341,9 +341,17 @@ async function loadHistory() {
         <td>${s.mode}${s.coding ? " + coding" : ""}</td>
         <td><span class="pill ${s.status === "completed" ? "completed" : ""}">${s.status}</span></td>
         <td>${s.score != null ? s.score + "/100" : "—"}</td>
-        <td>${s.status === "completed" ? `<button class="btn btn-ghost btn-sm" data-sid="${s.id}">View report</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
+        <td class="row-actions">${s.status === "completed" ? `<button class="btn btn-ghost btn-sm" data-sid="${s.id}">View report</button>` : ""}
+          <button class="btn btn-delete btn-sm" data-del="${s.id}" title="Delete this attempt" aria-label="Delete this attempt"><svg viewBox="0 0 512 512" width="26" height="26" aria-hidden="true"><path fill="#e63946" d="M178 92l10-30q7-22 30-22h76q23 0 30 22l10 30h-26l-7-20q-2-6-9-6h-68q-7 0-9 6l-7 20z"/><rect fill="#e63946" x="48" y="90" width="416" height="74" rx="37"/><path fill="#e63946" d="M82 186h348l-18 244q-3 54-52 54H152q-50 0-52-54z"/><rect fill="#ececec" x="198" y="238" width="32" height="118" rx="16"/><rect fill="#ececec" x="282" y="238" width="32" height="118" rx="16"/></svg></button></td></tr>`).join("")}</tbody></table>`;
     el.querySelectorAll("button[data-sid]").forEach((b) => b.addEventListener("click", () => openPastReport(b.dataset.sid)));
+    el.querySelectorAll("button[data-del]").forEach((b) => b.addEventListener("click", () => deleteAttempt(b.dataset.del, b)));
   } catch { el.innerHTML = '<div class="muted">Could not load history.</div>'; }
+}
+async function deleteAttempt(sid, btn) {
+  if (!confirm("Delete this attempt and its report permanently? This cannot be undone.")) return;
+  btn.disabled = true;
+  try { await api(`/api/session/${sid}`, { method: "DELETE" }); toast("Attempt deleted"); loadHistory(); }
+  catch (e) { btn.disabled = false; toast("Could not delete: " + e.message); }
 }
 async function openPastReport(sid) {
   try {
@@ -460,7 +468,7 @@ async function joinInterview() {
   state.itemIndex = 0; state.transcript = []; state.codingResult = null; state.events = [];
   state.violations = { leftScreen: 0, faceAbsent: 0, secondPerson: 0, lastLeftAt: 0 };
   state.terminated = false; state.terminationReason = null; state.ended = false;
-  $("coding-result").className = "run-result"; $("monaco-editor").innerHTML = ""; state.editor = null; state.problem = null;
+  disposeEditor(); $("coding-result").className = "run-result"; $("monaco-editor").innerHTML = ""; state.problem = null;
 
   const stream = proctor.getStream();
   if (stream) { $("proctor-cam").srcObject = stream; $("proctor-cam").play?.().catch(() => {}); $("proctor-cam").classList.add("visible"); $("proctor-badge").classList.add("visible"); }
@@ -563,7 +571,7 @@ function renderItem() {
     speak("Here is your coding problem. Read it, write your solution, run the tests, and submit when ready.");
   } else {
     $("q-counter").textContent = `Question ${state.itemIndex + 1} of ${n}`;
-    $("coding-panel").classList.add("hidden"); $("discussion-block").classList.remove("hidden");
+    disposeEditor(); $("coding-panel").classList.add("hidden"); $("discussion-block").classList.remove("hidden");
     $("current-question").textContent = item.question;
     $("live-caption").textContent = ""; setCountdown(0, 0); setStatus("Interviewer is asking…", "asking");
     speak(item.question, () => startListening(item));
@@ -750,13 +758,14 @@ $("next-q").addEventListener("click", () => { if (engine && !engine.decided) fin
 // ---------- coding item ----------
 async function loadCodingItem(item) {
   $("coding-title").textContent = "Coding problem"; $("coding-diff").textContent = "";
-  $("coding-result").className = "run-result"; $("monaco-editor").innerHTML = "";
+  disposeEditor(); $("coding-result").className = "run-result"; $("monaco-editor").innerHTML = "";
   $("coding-statement").textContent = "Loading your coding problem…";
   let p = item;
   if (item.pending || !item.statement) {
     try { p = await api(`/api/coding/problem?session_id=${state.sessionId}&item_index=${state.itemIndex}`); }
     catch (e) { $("coding-statement").textContent = "Could not load the coding problem: " + e.message; return; }
   }
+  if (state.ended || state.plan[state.itemIndex] !== item) return;   // user moved on while the problem was loading
   state.problem = p;
   $("coding-title").textContent = p.title; $("coding-diff").textContent = p.difficulty || "medium";
   $("coding-statement").innerHTML = `<b>${esc(p.title)}</b><br>${esc(p.statement)}`;
@@ -766,11 +775,39 @@ $("coding-lang").addEventListener("change", () => {
   const lang = $("coding-lang").value, starter = state.problem?.starter?.[lang] || "";
   if (state.editor?.setValue) { state.editor.setValue(starter); window.monaco && window.monaco.editor.setModelLanguage(state.editor.getModel(), lang === "javascript" ? "javascript" : "python"); }
 });
+// Exactly one editor may exist at a time. Every mount takes a ticket; a mount that is no longer the latest
+// (a slower, overlapping call) is dropped, and the previous instance is disposed so its input listeners
+// can never fire alongside the new one (that produced double Backspace / erratic arrow keys).
+let editorMountSeq = 0;
+function disposeEditor() {
+  editorMountSeq++;
+  try { state.editor?.dispose?.(); } catch {}
+  try { window.monaco?.editor.getModels().forEach((m) => m.dispose()); } catch {}
+  state.editor = null;
+}
 async function mountEditor(initial) {
+  disposeEditor();
+  const ticket = editorMountSeq;
   $("monaco-editor").innerHTML = "";
   const ok = await loadMonaco();
-  if (ok) state.editor = window.monaco.editor.create($("monaco-editor"), { value: initial, language: "python", theme: "vs", fontSize: 13, minimap: { enabled: false }, automaticLayout: true, scrollBeyondLastLine: false });
-  else { $("monaco-editor").innerHTML = `<textarea style="width:100%;height:100%;border:none;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:13px;resize:none;">${esc(initial)}</textarea>`; state.editor = { getValue: () => $("monaco-editor").querySelector("textarea").value, setValue: (v) => ($("monaco-editor").querySelector("textarea").value = v) }; }
+  if (ticket !== editorMountSeq) return;          // superseded by a newer mount or by leaving the coding panel
+  $("monaco-editor").innerHTML = "";
+  if (ok) {
+    state.editor = window.monaco.editor.create($("monaco-editor"), {
+      value: initial, language: "python", theme: "vs", fontSize: 13, minimap: { enabled: false }, automaticLayout: true, scrollBeyondLastLine: false,
+      tabSize: 4, insertSpaces: true, detectIndentation: false, autoIndent: "full",
+      quickSuggestions: false, acceptSuggestionOnEnter: "off",   // pop-up no longer hijacks arrows/Enter; Ctrl+Space still opens it
+      cursorSmoothCaretAnimation: "off", smoothScrolling: false,
+    });
+    // A plain Backspace must remove exactly ONE character (Ctrl/Alt/Meta+Backspace and IME composition untouched).
+    state.editor.onKeyDown((e) => {
+      const b = e.browserEvent;
+      if (e.keyCode === window.monaco.KeyCode.Backspace && !b.ctrlKey && !b.altKey && !b.metaKey && !b.isComposing && b.keyCode !== 229) {
+        e.preventDefault(); e.stopPropagation();
+        state.editor.trigger("keyboard", "deleteLeft", null);
+      }
+    });
+  } else { $("monaco-editor").innerHTML = `<textarea style="width:100%;height:100%;border:none;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:13px;resize:none;">${esc(initial)}</textarea>`; state.editor = { getValue: () => $("monaco-editor").querySelector("textarea").value, setValue: (v) => ($("monaco-editor").querySelector("textarea").value = v) }; }
 }
 function loadMonaco() {
   return new Promise((resolve) => {

@@ -181,6 +181,13 @@ async def get_session_for_user(session_id, user_id):
     return _parse(dict(row), ("plan", "transcript", "coding_result", "proctoring", "report")) if row else None
 
 
+async def delete_session(session_id, user_id):
+    """Delete one of the user's own attempts. Returns True if a row was removed."""
+    async with _pool.acquire() as conn:
+        res = await conn.execute("DELETE FROM sessions WHERE id=$1 AND user_id=$2", session_id, user_id)
+    return res.endswith(" 1")
+
+
 async def list_sessions(user_id):
     async with _pool.acquire() as conn:
         rows = await conn.fetch(
