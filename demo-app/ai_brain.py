@@ -33,7 +33,9 @@ if LLM_BASE_URL:
 # interactive work (interview, answer scoring, report) priority over the background
 # coding-bank generation: the background job (priority="low") waits while any
 # interactive call is pending, then resumes — so it's never cancelled, just paused.
-_OLLAMA_SEM = asyncio.Semaphore(1)
+# Local Ollama serves one request at a time; a hosted API (LLM_BASE_URL) can run many in parallel.
+# Override with LLM_CONCURRENCY. Watch your provider's rate limits.
+_OLLAMA_SEM = asyncio.Semaphore(int(os.environ.get("LLM_CONCURRENCY", "8" if LLM_BASE_URL else "1")))
 _interactive_count = 0
 _no_interactive = asyncio.Event()
 _no_interactive.set()
@@ -367,7 +369,7 @@ async def gen_coding_problem(resume: dict, difficulty: str = "medium", avoid_tit
             inputs = meta.get("tests_inputs")
             if fn and isinstance(inputs, list) and len(inputs) >= 3:
                 inputs = [i if isinstance(i, list) else [i] for i in inputs]
-                expected = runner.compute_expected(ref, fn, inputs)   # run the ref to derive correct answers
+                expected = await asyncio.to_thread(runner.compute_expected, ref, fn, inputs)   # run the ref to derive correct answers
                 if expected and len(expected) == len(inputs):
                     tests = [{"args": a, "expected": e} for a, e in zip(inputs, expected)]
                     return {

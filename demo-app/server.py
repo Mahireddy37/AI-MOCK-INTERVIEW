@@ -240,17 +240,23 @@ async def _stt_working() -> bool:
 
 
 _llm_probe = {"t": 0.0, "ok": False}
+_llm_probe_lock = asyncio.Lock()
 
 
 async def _llm_working(force: bool = False) -> bool:
     """True only if the model actually answers (reachable != usable: quota/402 errors show up here). Cached 60s;
     force=True bypasses the cache (used by the pre-interview check so a stale 'ok' can never grant access)."""
     import time
-    if not force and time.time() - _llm_probe["t"] < 60:
-        return _llm_probe["ok"]
-    ok = bool(await ai_brain.ollama_up() and await ai_brain.ollama_complete("Reply with ok.", num_predict=8, timeout=20.0))
-    _llm_probe.update(t=time.time(), ok=ok)
-    return ok
+    age = time.time() - _llm_probe["t"]
+    if age < (15 if force else 60) and (not force or _llm_probe["ok"]):
+        return _llm_probe["ok"]   # forced checks still reuse a *successful* probe from the last 15s
+    async with _llm_probe_lock:   # many users at once share one probe instead of queueing 40 AI calls
+        age = time.time() - _llm_probe["t"]
+        if age < (15 if force else 60) and (not force or _llm_probe["ok"]):
+            return _llm_probe["ok"]
+        ok = bool(await ai_brain.ollama_up() and await ai_brain.ollama_complete("Reply with ok.", num_predict=8, timeout=20.0))
+        _llm_probe.update(t=time.time(), ok=ok)
+        return ok
 
 
 def _llm_reason() -> str:
@@ -294,14 +300,14 @@ async def signup(req: SignupReq):
         raise HTTPException(400, "Username must be 3+ chars and password 4+ chars.")
     if await db.get_user_by_username(username):
         raise HTTPException(409, "That username is already taken.")
-    user = await db.create_user(username, auth.hash_password(req.password), (req.full_name or "").strip() or None)
+    user = await db.create_user(username, await asyncio.to_thread(auth.hash_password, req.password), (req.full_name or "").strip() or None)
     return {"token": auth.sign_token(user["id"]), "username": user["username"], "full_name": user["full_name"], "has_resume": False}
 
 
 @app.post("/api/login")
 async def login(req: LoginReq):
     user = await db.get_user_by_username(req.username.strip().lower())
-    if not user or not auth.verify_password(req.password, user["password_hash"]):
+    if not user or not await asyncio.to_thread(auth.verify_password, req.password, user["password_hash"]):
         raise HTTPException(401, "Invalid username or password.")
     has_resume = await db.get_latest_resume(user["id"]) is not None
     return {"token": auth.sign_token(user["id"]), "username": user["username"], "full_name": user["full_name"], "has_resume": has_resume}
@@ -604,6 +610,9 @@ async def coding_problem(session_id: int, item_index: int, user: dict = Depends(
             "test_count": len(p.get("tests", []))}
 
 
+_CODE_SEM = asyncio.Semaphore(int(os.environ.get("CODE_RUN_CONCURRENCY", "6")))
+
+
 @app.post("/api/coding/run")
 async def coding_run(req: RunReq, user: dict = Depends(current_user)):
     sess = await db.get_session_for_user(req.session_id, user["id"])
@@ -615,8 +624,10 @@ async def coding_run(req: RunReq, user: dict = Depends(current_user)):
     if req.language not in ("python", "javascript"):
         raise HTTPException(400, "Only python and javascript are supported.")
     problem = await _resolve_coding_item(sess, req.item_index)
-    return runner.run_candidate(req.language, req.code, problem["function_name"],
-                                problem["tests"], problem.get("unordered", False))
+    # Run in a worker thread (never block the event loop) and cap concurrent subprocesses.
+    async with _CODE_SEM:
+        return await asyncio.to_thread(runner.run_candidate, req.language, req.code, problem["function_name"],
+                                       problem["tests"], problem.get("unordered", False))
 
 
 # ---------------- answer grading ----------------
