@@ -52,6 +52,18 @@ function show(id) {
     history[replace ? "replaceState" : "pushState"](null, "", hash);
   }
   if (hash) lastNavHash = alreadyThere ? location.hash : hash;
+  if (hash && id !== "view-home") rememberRoute(alreadyThere ? location.hash : hash);
+}
+// Remember the last page per user so that signing in again (new tab, reopened site, expired session) returns there
+// instead of always landing on Home. Only used when the URL itself carries no page (see restoreRoute).
+function rememberRoute(h) {
+  try { if (state.user && h) localStorage.setItem("mi_last_route", JSON.stringify({ u: state.user.username, h })); } catch {}
+}
+function savedRoute() {
+  try {
+    const s = JSON.parse(localStorage.getItem("mi_last_route") || "null");
+    return s && state.user && s.u === state.user.username && typeof s.h === "string" && s.h.startsWith("#/") ? s.h : null;
+  } catch { return null; }
 }
 function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2800); }
 let _loadTimer = null;
@@ -132,11 +144,17 @@ async function doAuth() {
     const data = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     state.token = data.token; localStorage.setItem("mi_token", data.token);
     state.user = { username: data.username, full_name: data.full_name };
-    afterLogin(data.has_resume);   // returning users with a resume skip straight to the dashboard
+    afterLogin(data.has_resume, true);   // a fresh sign-in/sign-up always lands on the default home page, never a remembered route
   } catch (e) { msg.textContent = e.message; msg.className = "form-msg error"; }
   finally { $("auth-btn").disabled = false; }
 }
-function afterLogin(hasResume) {
+// Forget where the user was: saved setup progress, and the page in the URL (e.g. #/report/123).
+function clearSavedRoute() {
+  try { sessionStorage.removeItem("mi_setup"); sessionStorage.removeItem("mi_speaker"); localStorage.removeItem("mi_last_route"); } catch {}
+  try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+  lastNavHash = "";
+}
+function afterLogin(hasResume, fresh = false) {
   $("user-name").textContent = state.user.full_name || state.user.username;
   $("user-chip").classList.remove("hidden");
   if (window.self === window.top) {
@@ -146,12 +164,18 @@ function afterLogin(hasResume) {
   }
   $("dash-name").textContent = (state.user.full_name || state.user.username).split(" ")[0];
   state.hasResume = !!hasResume;
+  preloadModules();                                                // Resume Builder loads alongside the Mock Interview
   $("home-name").textContent = $("dash-name").textContent;
-  restoreRoute();
+  if (fresh) { clearSavedRoute(); show("view-home"); return; }   // explicit login: default page, nothing restored
+  restoreRoute();                                                 // page refresh while signed in: keep the current page
 }
 // After a refresh, return to the page the user was on (pre-interview pages only). The interview room is never
 // restored here: it is not persisted, so a refresh there behaves exactly as it did before.
 function restoreRoute() {
+  if (!location.hash || location.hash === "#") {          // URL has no page: go back to where this user was last
+    const last = savedRoute();
+    if (last) history.replaceState(null, "", last);
+  }
   const h = location.hash, saved = readSetup();           // read BEFORE any show(), which rewrites it
   if (isBuilderHash(h)) { openResumeBuilder(); return; }
   const rm = /^#\/report\/(\d+)$/.exec(h);
@@ -196,32 +220,61 @@ $("home-interview").addEventListener("click", () => {
 // ---------- AI Resume Builder (integrated module: same page, same login, same server) ----------
 // The Resume Builder's React source (resume-src/) is compiled to web/resume/resume-module.js and
 // mounted straight into #rb-root. Routes: #/home and #/resume (browser back/forward work).
-let resumeBuilder = null;
-async function openResumeBuilder() {
-  show("view-resume-builder");
-  if (resumeBuilder) return;
+let resumeBuilder = null;     // the mounted module handle (null until the module has loaded AND mounted)
+let rbLoading = null;        // in-flight load promise, so concurrent callers share one download / one mount
+let rbInitialPath = "/";     // route the module was mounted at
+// Loads + mounts the Resume Builder exactly once. Called right after sign-in (see afterLogin) so the module is
+// downloaded and initialised before the user opens it; openResumeBuilder() reuses the same promise/handle.
+function loadResumeBuilder() {
+  if (resumeBuilder) return Promise.resolve(resumeBuilder);
+  if (rbLoading) return rbLoading;
   const host = $("rb-root");
   host.textContent = "Loading Resume Builder…";
-  try {
+  rbLoading = (async () => {
     const cfg = await api("/api/config");
     const mod = await import(`/resume/resume-module.js?v=${cfg.resume_module_version}`);
+    if (typeof mod.mountResumeBuilder !== "function") throw new Error("module is missing its entry point");
     const rbBase = cfg.resume_api_base.startsWith("/") ? API_BASE + cfg.resume_api_base : cfg.resume_api_base;
+    rbInitialPath = builderPathFromHash(location.hash);
+    host.textContent = "";
     resumeBuilder = mod.mountResumeBuilder(host, {
       apiBase: rbBase,
       getToken: () => state.token,
       onHome: () => { location.hash = "#/home"; show("view-home"); },   // "Home" on the Resume Builder start page
-      initialPath: builderPathFromHash(location.hash),
+      initialPath: rbInitialPath,
       onRoute: (path, replace) => {                                      // each step = one browser history entry
-        if (document.querySelector(".view.active")?.id !== "view-resume-builder") return;   // ignore late updates after leaving
+        if (document.querySelector(".view.active")?.id !== "view-resume-builder") return;   // ignore updates while hidden / after leaving
         const wanted = path === "/" ? RB_HASH : RB_HASH + path;
         if (location.hash !== wanted) history[replace ? "replaceState" : "pushState"](null, "", wanted);
         lastNavHash = wanted;
+        rememberRoute(wanted);
       },
     });
-  } catch (e) {
+    return resumeBuilder;
+  })().catch((e) => {
+    rbLoading = null; resumeBuilder = null;                              // allow a retry the next time the page is opened
     console.error("Resume Builder failed to load", e);
-    host.textContent = "Could not load the Resume Builder (" + e.message + "). Refresh the page and try again.";
-  }
+    host.textContent = "Could not load the Resume Builder (" + e.message + "). Check your connection and reopen this page to try again.";
+    throw e;
+  });
+  return rbLoading;
+}
+// Start both modules after sign-in: the Mock Interview is the page itself (already loaded); the Resume Builder is
+// loaded + mounted in the background so it is ready the moment the user opens it. Failures are reported once here
+// and again, with a retry, when the user opens the page.
+function preloadModules() {
+  loadResumeBuilder().catch(() => toast("The Resume Builder could not be loaded. It will retry when you open it."));
+}
+async function openResumeBuilder() {
+  show("view-resume-builder");
+  try {
+    const rb = await loadResumeBuilder();
+    // deep link (refresh / Back onto a step) that arrived while the module was still loading: go to that step
+    const want = builderPathFromHash(location.hash);
+    if (document.querySelector(".view.active")?.id === "view-resume-builder" && isBuilderHash(location.hash) && want !== rbInitialPath) {
+      rbInitialPath = want; rb.navigate(want);
+    }
+  } catch { /* message already shown inside the page */ }
 }
 // Back / Forward: show the page that matches the URL (covers every page in ROUTE_OF, not just Home + Resume Builder)
 window.addEventListener("popstate", () => {
@@ -266,7 +319,7 @@ window.addEventListener("popstate", () => {
 });
 $("home-resume-builder").addEventListener("click", () => { location.hash = RB_HASH; openResumeBuilder(); resumeBuilder?.navigate("/"); });
 $("dash-home-btn").addEventListener("click", () => show("view-home"));
-$("signout-btn").addEventListener("click", () => { localStorage.removeItem("mi_token"); location.reload(); });
+$("signout-btn").addEventListener("click", () => { clearSavedRoute(); localStorage.removeItem("mi_token"); location.reload(); });
 
 async function autoLoginSso(username, fullName) {
   try {
