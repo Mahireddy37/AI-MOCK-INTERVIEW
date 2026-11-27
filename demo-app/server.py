@@ -133,6 +133,7 @@ def _clean_transcript(js: dict) -> str:
 _STT_BASE_PROMPT = ("Technical job interview with an Indian-English speaker about internships, projects, software engineering. "
                     "Terms: HTTP, HTTPS, REST API, Flask, Django, FastAPI, Python, Java, JavaScript, React, Node.js, SQL, "
                     "Docker, AWS, Git, GitHub, JSON, machine learning, deep learning, supervised, unsupervised, "
+                    "pytest, Jest, Spring Boot, Kubernetes, MongoDB, PostgreSQL, Redis, Jenkins, TypeScript, C++, JWT, CI/CD, "
                     "data structures, algorithms, internship, B.Tech, college.")
 
 
@@ -145,7 +146,7 @@ def _whisper_prompt(context: str, previous: str) -> str:
 
 _TERM_FIXES = [(re.compile(p, re.I), r) for p, r in (
     (r"\bh\.?d\.?\s*t\.?v\.?\b", "HTTP"), (r"\bhttp\s+s\b", "HTTPS"), (r"\bjay\s*son\b", "JSON"),
-    (r"\bsequel\b", "SQL"), (r"\bnode\s*js\b", "Node.js"), (r"\breact\s*js\b", "React.js"),
+    (r"\bsequel\b", "SQL"), (r"\bp\.?\s?test\b", "pytest"), (r"\bspring\s*boot\b", "Spring Boot"), (r"\bnode\s*js\b", "Node.js"), (r"\breact\s*js\b", "React.js"),
 )]
 
 
@@ -695,7 +696,7 @@ async def _score_answer(question: str, answer: str) -> dict:
     for _attempt in range(4):                      # retries cover rate limits (429) and bad JSON
         if _attempt:
             await asyncio.sleep(2 * _attempt)      # 2s, 4s, 6s backoff
-        raw = await ai_brain.ollama_complete(EVAL_PROMPT.format(q=question, a=ans[:1500]),
+        raw = await ai_brain.ollama_complete(EVAL_PROMPT.format(q=question, a=ans[:6000]),
                                              system=EVAL_SYS, temperature=0.1, num_predict=160, timeout=60.0)
         parsed = ai_brain.extract_json(raw or "")
         if not isinstance(parsed, dict):
@@ -818,10 +819,10 @@ async def session_complete(req: CompleteReq, user: dict = Depends(current_user))
     scores = [t.get("score", 0) for t in req.transcript if isinstance(t.get("score"), (int, float))]
     avg = round(sum(scores) / len(scores)) if scores else 0
 
-    lines = "\n".join(f"- Q: {t.get('question','')}\n  A: {t.get('answer','') or '(no answer)'} [score {t.get('score',0)}]"
+    lines = "\n".join(f"- Q: {t.get('question','')}\n  A: {(t.get('answer','') or '(no answer)')[:500]} [score {t.get('score',0)}]"
                       for t in req.transcript) or "(no questions answered)"
     skipped = sum(1 for t in req.transcript if not (t.get("answer") or "").strip() or t.get("answer") == "(no answer)")
-    raw = await ai_brain.ollama_complete(REPORT_PROMPT.format(lines=lines[:4500], avg=avg, total=len(req.transcript), skipped=skipped),
+    raw = await ai_brain.ollama_complete(REPORT_PROMPT.format(lines=lines[:7000], avg=avg, total=len(req.transcript), skipped=skipped),
                                          system=REPORT_SYS, temperature=0.4, num_predict=700, timeout=90.0)
     parsed = ai_brain.extract_json(raw or "")
     if isinstance(parsed, dict) and parsed.get("summary"):
@@ -894,6 +895,29 @@ async def export_report(session_id: int, format: str = "pdf", user: dict = Depen
 
 
 _RESUME_OK = resume_mount.mount_resume_builder(app)
+
+from fastapi.responses import FileResponse as _FileResponse
+
+
+# Clean page URLs (/home, /dashboard, /resume/..., /report/<id>) all serve the single-page app.
+@app.get("/resume/{rest:path}", include_in_schema=False)
+async def _spa_resume(rest: str):
+    f = (WEB_DIR / "resume" / rest).resolve()
+    if rest and f.is_file() and WEB_DIR.resolve() in f.parents:     # e.g. /resume/resume-module.js
+        return _FileResponse(f)
+    return _FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/report/{rest:path}", include_in_schema=False)
+@app.get("/home", include_in_schema=False)
+@app.get("/dashboard", include_in_schema=False)
+@app.get("/upload", include_in_schema=False)
+@app.get("/format", include_in_schema=False)
+@app.get("/consent", include_in_schema=False)
+@app.get("/resume", include_in_schema=False)
+async def _spa_page(rest: str = ""):
+    return _FileResponse(WEB_DIR / "index.html")
+
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
 

@@ -1,5 +1,5 @@
 // AI Mock Interview — front-end flow controller.
-import * as proctor from "./proctoring.js?v=38";
+import * as proctor from "./proctoring.js?v=39";
 import { enterLockdown, reenterFullscreen, stopLockdown } from "./lockdown.js?v=39";
 
 const state = {
@@ -14,6 +14,14 @@ const state = {
 const CFG = window.APP_CONFIG || {};
 const API_BASE = (CFG.apiBase || "").replace(/\/$/, "");   // "" = same origin
 const $ = (id) => document.getElementById(id);
+// Clean URLs: pages live at real paths (/home, /dashboard, /resume/...). Internally a route is still written "#/home";
+// curRoute() reads it from the path, and pushState/replaceState turn "#/x" into "/x".
+const curRoute = () => (location.pathname !== "/" ? "#" + location.pathname.replace(/\/+$/, "") : "");
+for (const m of ["pushState", "replaceState"]) {
+  const orig = history[m].bind(history);
+  history[m] = (st, t, url) => orig(st, t, typeof url === "string" && url.startsWith("#/") ? url.slice(1) : url);
+}
+if (location.hash.startsWith("#/")) history.replaceState(null, "", location.hash);   // old bookmark /#/dashboard -> /dashboard
 const views = [...document.querySelectorAll(".view")];
 // Browser Back/Forward (and keyboard/gesture back) only moves between these pre-/post-assessment pages.
 // The interview itself (device check, calibration, room) is never driven by the browser history.
@@ -24,7 +32,7 @@ const LOCKED_VIEWS = new Set(["view-devicecheck", "view-calibration", "view-room
 const RB_HASH = "#/resume";
 const isBuilderHash = (h) => h === RB_HASH || h.startsWith(RB_HASH + "/");
 const builderPathFromHash = (h) => (h.startsWith(RB_HASH + "/") ? h.slice(RB_HASH.length) : "/");
-let lastNavHash = location.hash;
+let lastNavHash = curRoute();
 // Pre-interview progress survives a refresh (per tab). It is stored ONLY for these setup pages and is cleared as soon
 // as any other page is shown — in particular the interview room, so an active interview is never affected by it.
 const SETUP_VIEWS = new Set(["view-type", "view-consent", "view-devicecheck", "view-calibration"]);
@@ -44,15 +52,15 @@ function show(id) {
   // A report has its own history entry (#/report/<session id>), so browser Back goes to the page before it
   // and Forward returns to it, instead of the report sitting under the previous page's URL.
   const hash = id === "view-report" ? (state.sessionId ? `#/report/${state.sessionId}` : null) : ROUTE_OF[id];
-  const alreadyThere = id === "view-resume-builder" ? isBuilderHash(location.hash) : location.hash === hash;
+  const alreadyThere = id === "view-resume-builder" ? isBuilderHash(curRoute()) : curRoute() === hash;
   if (hash && state.user && !alreadyThere) {
     // replace (not push) on the first page after load, and when leaving the one-off upload/review step,
     // so Back from the dashboard returns to Home instead of a page the user already finished
-    const replace = !location.hash || (id === "view-dashboard" && (prev === "view-resume" || prev === "view-extraction"));
+    const replace = !curRoute() || (id === "view-dashboard" && (prev === "view-resume" || prev === "view-extraction"));
     history[replace ? "replaceState" : "pushState"](null, "", hash);
   }
-  if (hash) lastNavHash = alreadyThere ? location.hash : hash;
-  if (hash && id !== "view-home") rememberRoute(alreadyThere ? location.hash : hash);
+  if (hash) lastNavHash = alreadyThere ? curRoute() : hash;
+  if (hash && id !== "view-home") rememberRoute(alreadyThere ? curRoute() : hash);
 }
 // Remember the last page per user so that signing in again (new tab, reopened site, expired session) returns there
 // instead of always landing on Home. Only used when the URL itself carries no page (see restoreRoute).
@@ -151,7 +159,7 @@ async function doAuth() {
 // Forget where the user was: saved setup progress, and the page in the URL (e.g. #/report/123).
 function clearSavedRoute() {
   try { sessionStorage.removeItem("mi_setup"); sessionStorage.removeItem("mi_speaker"); localStorage.removeItem("mi_last_route"); } catch {}
-  try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+  try { history.replaceState(null, "", "/"); } catch {}
   lastNavHash = "";
 }
 function afterLogin(hasResume, fresh = false) {
@@ -172,11 +180,8 @@ function afterLogin(hasResume, fresh = false) {
 // After a refresh, return to the page the user was on (pre-interview pages only). The interview room is never
 // restored here: it is not persisted, so a refresh there behaves exactly as it did before.
 function restoreRoute() {
-  if (!location.hash || location.hash === "#") {          // URL has no page: go back to where this user was last
-    const last = savedRoute();
-    if (last) history.replaceState(null, "", last);
-  }
-  const h = location.hash, saved = readSetup();           // read BEFORE any show(), which rewrites it
+  // URL has no page (reopened site / new tab): land on Home, never on the previously closed page.
+  const h = curRoute(), saved = readSetup();           // read BEFORE any show(), which rewrites it
   if (isBuilderHash(h)) { openResumeBuilder(); return; }
   const rm = /^#\/report\/(\d+)$/.exec(h);
   if (rm) { lastNavHash = h; openPastReport(rm[1]); return; }   // refresh on a report page: reopen that report
@@ -235,17 +240,17 @@ function loadResumeBuilder() {
     const mod = await import(`/resume/resume-module.js?v=${cfg.resume_module_version}`);
     if (typeof mod.mountResumeBuilder !== "function") throw new Error("module is missing its entry point");
     const rbBase = cfg.resume_api_base.startsWith("/") ? API_BASE + cfg.resume_api_base : cfg.resume_api_base;
-    rbInitialPath = builderPathFromHash(location.hash);
+    rbInitialPath = builderPathFromHash(curRoute());
     host.textContent = "";
     resumeBuilder = mod.mountResumeBuilder(host, {
       apiBase: rbBase,
       getToken: () => state.token,
-      onHome: () => { location.hash = "#/home"; show("view-home"); },   // "Home" on the Resume Builder start page
+      onHome: () => { history.pushState(null, "", "#/home"); show("view-home"); },   // "Home" on the Resume Builder start page
       initialPath: rbInitialPath,
       onRoute: (path, replace) => {                                      // each step = one browser history entry
         if (document.querySelector(".view.active")?.id !== "view-resume-builder") return;   // ignore updates while hidden / after leaving
         const wanted = path === "/" ? RB_HASH : RB_HASH + path;
-        if (location.hash !== wanted) history[replace ? "replaceState" : "pushState"](null, "", wanted);
+        if (curRoute() !== wanted) history[replace ? "replaceState" : "pushState"](null, "", wanted);
         lastNavHash = wanted;
         rememberRoute(wanted);
       },
@@ -270,8 +275,8 @@ async function openResumeBuilder() {
   try {
     const rb = await loadResumeBuilder();
     // deep link (refresh / Back onto a step) that arrived while the module was still loading: go to that step
-    const want = builderPathFromHash(location.hash);
-    if (document.querySelector(".view.active")?.id === "view-resume-builder" && isBuilderHash(location.hash) && want !== rbInitialPath) {
+    const want = builderPathFromHash(curRoute());
+    if (document.querySelector(".view.active")?.id === "view-resume-builder" && isBuilderHash(curRoute()) && want !== rbInitialPath) {
       rbInitialPath = want; rb.navigate(want);
     }
   } catch { /* message already shown inside the page */ }
@@ -285,22 +290,22 @@ window.addEventListener("popstate", () => {
     if (cur !== "view-room") toast("Use the Back button on this page to go back.");
     return;
   }
-  if (isBuilderHash(location.hash)) {                  // a Resume Builder step: show it and move the module to that step
-    lastNavHash = location.hash;
+  if (isBuilderHash(curRoute())) {                  // a Resume Builder step: show it and move the module to that step
+    lastNavHash = curRoute();
     if (resumeBuilder) {
       if (cur !== "view-resume-builder") show("view-resume-builder");
-      resumeBuilder.navigate(builderPathFromHash(location.hash));
+      resumeBuilder.navigate(builderPathFromHash(curRoute()));
     } else openResumeBuilder();
     return;
   }
-  const rm = /^#\/report\/(\d+)$/.exec(location.hash);   // Back/Forward onto a report entry: (re)load that report
+  const rm = /^#\/report\/(\d+)$/.exec(curRoute());   // Back/Forward onto a report entry: (re)load that report
   if (rm) {
-    lastNavHash = location.hash;
+    lastNavHash = curRoute();
     if (cur !== "view-report" || String(state.sessionId) !== rm[1]) openPastReport(rm[1]);
     return;
   }
-  const target = VIEW_OF[location.hash];
-  if (!target || target === cur) { if (target) lastNavHash = location.hash; return; }
+  const target = VIEW_OF[curRoute()];
+  if (!target || target === cur) { if (target) lastNavHash = curRoute(); return; }
   // after an assessment, Back must not re-enter the setup pages: go to the Dashboard instead
   if (cur === "view-report" && (target === "view-type" || target === "view-consent")) {
     if (target === "view-type") { history.back(); return; }   // skip the format page: the entry before it is the Dashboard
@@ -308,7 +313,7 @@ window.addEventListener("popstate", () => {
     loadHistory(); show("view-dashboard");
     return;
   }
-  lastNavHash = location.hash;
+  lastNavHash = curRoute();
   if (target === "view-consent") { goConsent(); return; }   // resets the checkbox and stepper like a fresh visit
   {
     if (target === "view-dashboard") loadHistory();
@@ -317,7 +322,7 @@ window.addEventListener("popstate", () => {
     show(target);
   }
 });
-$("home-resume-builder").addEventListener("click", () => { location.hash = RB_HASH; openResumeBuilder(); resumeBuilder?.navigate("/"); });
+$("home-resume-builder").addEventListener("click", () => { history.pushState(null, "", RB_HASH); openResumeBuilder(); resumeBuilder?.navigate("/"); });
 $("dash-home-btn").addEventListener("click", () => show("view-home"));
 $("signout-btn").addEventListener("click", () => { clearSavedRoute(); localStorage.removeItem("mi_token"); location.reload(); });
 
@@ -801,7 +806,7 @@ function stopAttentionChecks() {
 // ---------- real-time rolling interview ----------
 // Hands-free: question is spoken, then we listen. If the candidate doesn't start
 // within 15s → move on. Once they start, a 6s pause means the answer is done.
-const NO_ANSWER_MS = 15000, PAUSE_MS = 15000;
+const NO_ANSWER_MS = 15000, PAUSE_MS = 15000, SRV_LAG_MS = 18000;
 const RING_C = 2 * Math.PI * 19;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recog = null, engine = null;
@@ -885,7 +890,7 @@ function startServerStt(eng, stream) {
       part.endW = (eng.brWords || []).length;
       const peak = eng.segPeak, blob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" });
       if (!stopped) cycle();                                    // start the next segment right away
-      if (peak < 8) { part.srv = ""; return; }                  // silent segment → nothing to transcribe
+      if (peak < 8) return;                                     // silent segment → nothing to transcribe (browser words, if any, stay)
       if (eng.decided) return;
       try {
         const fd = new FormData();
@@ -938,7 +943,14 @@ function startListening(item) {
   const eng = engine = { item, answer: "", finalText: "", started: false, lastSpeechAt: 0, decided: false, startedAt: Date.now(), waveStop: null, loop: null, segPeak: 0, srHeard: false, srvText: "", recStop: null, brWords: [], parts: [] };
   setStatus("Listening — start speaking", "listening");
   const stream = proctor.getStream();
-  if (stream) eng.waveStop = proctor.startAudioMeter(stream, (lv) => { eng.segPeak = Math.max(eng.segPeak, lv); if (lv >= 8) eng.lastLoud = Date.now(); drawEqualizer(lv); });
+  if (stream && !proctor.deviceStatus().audio) { engine = null; return voiceUnavailable(item, "Microphone disconnected or muted — reconnect it and click “Retry microphone”"); }
+  const mic = stream && stream.getAudioTracks()[0];
+  if (mic) {                                   // mic unplugged / revoked / OS-muted mid-answer: keep what was said, tell the candidate
+    const lost = () => setTimeout(() => { if (!eng.decided && engine === eng && !proctor.deviceStatus().audio) micLost(eng); }, 1500);
+    mic.addEventListener("ended", lost); mic.addEventListener("mute", lost);
+    eng.micOff = () => { mic.removeEventListener("ended", lost); mic.removeEventListener("mute", lost); };
+  }
+  if (stream) eng.waveStop = proctor.startAudioMeter(stream, (lv) => { eng.segPeak = Math.max(eng.segPeak, lv); if (lv >= 8) eng.lastLoud = Date.now(); if (lv >= 25) eng.lastVoice = Date.now(); drawEqualizer(lv); });
   proctor.setSpeaking(true);   // don't flag the candidate's own voice as background noise
   eng.recStop = startServerStt(eng, stream);
   if (!SR) { eng.loop = setInterval(() => listenTick(eng), 150); return; }
@@ -974,15 +986,25 @@ function startListening(item) {
   } catch { if (!state.stt) return voiceUnavailable(item); }
   eng.loop = setInterval(() => listenTick(eng), 150);
 }
+function micLost(eng) {
+  toast("🎤 Microphone disconnected or muted");
+  const partial = (eng.answer || "").trim();
+  if (eng.started || partial) return finishAnswer(eng, partial);          // an answer was in progress → save it (next question asks to reconnect)
+  stopEngine(); voiceUnavailable(eng.item, "Microphone disconnected or muted — reconnect it and click “Retry microphone”");
+}
 function listenTick(eng) {
   if (eng.decided) return;
   const now = Date.now();
+  // Server-side STT only delivers text every 6-12 s (+ ~5 s provider latency), so "last text arrived" lags real speech
+  // by up to ~17 s. Clearly audible voice (eng.lastVoice, level >= 25 so idle room noise doesn't count) therefore delays the
+  // timeout slightly (max +5 s after the last text; max 30 s before the first text). Real silence still ends after exactly 15 s.
   if (!eng.started) {
-    const left = (NO_ANSWER_MS - (now - eng.startedAt)) / 1000;
+    const heard = eng.lastVoice ? Math.min(eng.lastVoice + SRV_LAG_MS, eng.startedAt + NO_ANSWER_MS + 15000) : 0;
+    const left = (Math.max(eng.startedAt + NO_ANSWER_MS, heard) - now) / 1000;
     setCountdown(left, NO_ANSWER_MS / 1000);
     if (left <= 0) finishAnswer(eng, "");
   } else {
-    const left = (PAUSE_MS - (now - eng.lastSpeechAt)) / 1000;
+    const left = (PAUSE_MS - (now - Math.max(eng.lastSpeechAt, Math.min(eng.lastVoice || 0, eng.lastSpeechAt + 5000)))) / 1000;
     setCountdown(left, PAUSE_MS / 1000);
     if (left <= 0) finishAnswer(eng, eng.answer.trim());
   }
@@ -992,9 +1014,9 @@ function listenTick(eng) {
 const _norm = (w) => w.toLowerCase().replace(/[^a-z0-9]/g, "");
 // Drop leading words of `next` that merely repeat the tail of `done` (browser words arrive late, so a segment's
 // preview can start with words Whisper already transcribed for the previous segment).
-function trimOverlap(done, next) {
+function trimOverlap(done, next, minK = 1) {
   const a = done.split(/\s+/).filter(Boolean), b = next.split(/\s+/).filter(Boolean);
-  for (let k = Math.min(14, a.length, b.length); k > 0; k--) {
+  for (let k = Math.min(14, a.length, b.length); k >= minK; k--) {
     if (a.slice(-k).every((w, i) => _norm(w) === _norm(b[i]))) return b.slice(k).join(" ");
   }
   return b.join(" ");
@@ -1006,7 +1028,9 @@ function rebuildAnswer(eng) {
   else {
     text = w.slice(0, parts[0].startW).join(" ");
     for (const p of parts) {
-      if (p.srv != null) { text = (text + " " + p.srv.trim()).trim(); continue; }      // Whisper result (may be "" = silence)
+      // Whisper result (may be "" = silence). A segment cut mid-phrase can make Whisper (primed with the previous text) re-say
+      // the words that ended the previous segment ("…with Spring Boot." + "Spring Boot and Kubernetes") → drop a 2+ word repeat.
+      if (p.srv != null) { text = (text + " " + trimOverlap(text, p.srv.trim(), 2)).trim(); continue; }
       const br = w.slice(p.startW, p.endW == null ? w.length : p.endW).join(" ");        // not transcribed yet / failed → browser words
       text = (text + " " + trimOverlap(text, br)).trim();
     }
@@ -1055,7 +1079,7 @@ function scoreInBackground(entry) {
     .catch(() => {});   // stays null → re-scored at complete
 }
 function stopEngine() {
-  if (engine) { clearInterval(engine.loop); engine.waveStop && engine.waveStop(); engine.recStop && engine.recStop(); engine.decided = true; engine = null; }
+  if (engine) { clearInterval(engine.loop); engine.micOff && engine.micOff(); engine.waveStop && engine.waveStop(); engine.recStop && engine.recStop(); engine.decided = true; engine = null; }
   proctor.setSpeaking(false);
   if (recog) { try { recog.onend = null; recog.onresult = null; recog.stop(); } catch {} recog = null; }
   resetEqualizer();
@@ -1071,9 +1095,12 @@ function voiceUnavailable(item, reason) {
   if (reason) toast("🎤 " + reason);
   setCountdown(0, 0);
 }
-$("retry-mic").addEventListener("click", () => {
+$("retry-mic").addEventListener("click", async () => {
   const item = state.plan[state.itemIndex]; if (state.ended || !item || item.type !== "theory") return;
   $("typed-fallback").classList.add("hidden"); $("live-caption").textContent = "";
+  if (proctor.getStream() && !proctor.deviceStatus().audio && !(await proctor.reacquireMic())) {   // dead mic track → get a fresh one
+    return voiceUnavailable(item, "Still can't reach the microphone — check it is connected, unmuted and allowed, then retry");
+  }
   startListening(item);
 });
 // skip the 15s wait and go to the next question immediately

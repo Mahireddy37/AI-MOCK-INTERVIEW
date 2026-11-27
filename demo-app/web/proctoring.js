@@ -47,6 +47,18 @@ export async function probeDevices() {
   };
   return { cam: await tryOne({ video: true }), mic: await tryOne({ audio: true }) };
 }
+// Mic track died (unplugged / revoked / muted by the OS): get a fresh one into the SAME stream, so the camera and the
+// running monitor keep working, and rebuild the level analyser that was bound to the dead track.
+export async function reacquireMic() {
+  if (!stream) return false;
+  try {
+    const t = (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
+    stream.getAudioTracks().forEach((o) => { stream.removeTrack(o); o.stop(); });
+    stream.addTrack(t);
+    teardownAudio(); ensureAnalyser(stream);
+    return deviceStatus().audio;
+  } catch { return false; }
+}
 export function setSpeaking(v) { speaking = !!v; }
 
 // ---- MediaPipe face model ----
